@@ -49,6 +49,9 @@ jobs:
       - name: Interactive terminal UI tests
         run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_terminal_ui.py
 
+      - name: Stage helper for systemd validation
+        run: sudo install -D -m 0755 files/usr/local/libexec/rtl8126-bind /usr/local/libexec/rtl8126-bind
+
       - name: Validate systemd unit
         run: systemd-analyze verify files/etc/systemd/system/rtl8126-bind.service
 
