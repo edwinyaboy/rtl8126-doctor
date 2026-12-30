@@ -1,0 +1,79 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Restore executable permissions
+        run: |
+          chmod +x \
+            install.sh \
+            uninstall.sh \
+            rtl8126-doctor \
+            files/etc/NetworkManager/dispatcher.d/90-rtl8126-fq \
+            files/usr/local/libexec/rtl8126-bind \
+            tests/run.sh \
+            tests/helper_runner.sh \
+            tests/mutation_hook.sh \
+            tests/preview_terminal_ui.py
+
+      - name: Shell syntax
+        run: |
+          bash -n install.sh uninstall.sh \
+            files/usr/local/lib/rtl8126/common.sh \
+            files/usr/local/libexec/rtl8126-bind \
+            files/etc/NetworkManager/dispatcher.d/90-rtl8126-fq \
+            tests/run.sh tests/helper_runner.sh tests/mutation_hook.sh
+
+      - name: Fixture regression tests
+        run: ./tests/run.sh
+
+      - name: Diagnostic fixture tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_doctor.py
+
+      - name: Benchmark fixture tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_benchmark.py
+
+      - name: Repair fixture tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_repair.py
+
+      - name: Interactive terminal UI tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_terminal_ui.py
+
+      - name: Validate systemd unit
+        run: systemd-analyze verify files/etc/systemd/system/rtl8126-bind.service
+
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: ShellCheck
+        run: |
+          shellcheck -x \
+            install.sh uninstall.sh \
+            files/usr/local/lib/rtl8126/common.sh \
+            files/usr/local/libexec/rtl8126-bind \
+            files/etc/NetworkManager/dispatcher.d/90-rtl8126-fq \
+            tests/run.sh tests/helper_runner.sh tests/mutation_hook.sh
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
