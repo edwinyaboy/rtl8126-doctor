@@ -287,6 +287,9 @@ run_helper() {
 }
 
 dispatcher_cmd() {
+    # Single quotes are intentional: "$1", "$2" and "$3" must be expanded
+    # inside the child bash process after it sources the dispatcher script.
+    # shellcheck disable=SC2016
     env PATH="$BIN:$PATH" \
         RTL8126_SYSFS_ROOT="$CASE/sys" RTL8126_TEST_BIN="$BIN" \
         RTL8126_COMMON="$COMMON" RTL8126_PCI_DEV="${TEST_PCI_DEV:-}" \
