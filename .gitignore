@@ -1,0 +1,21 @@
+# Local editor/OS/test artifacts
+*.swp
+*.swo
+*~
+.DS_Store
+__pycache__/
+*.pyc
+*.log
+
+# Python environments and local tooling
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.pyo
+build/
+dist/
+*.egg-info/
