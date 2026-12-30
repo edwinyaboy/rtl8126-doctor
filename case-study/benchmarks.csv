@@ -1,0 +1,9 @@
+test,cc,qdisc,download_gbps,upload_gbps,ping_ms,packet_loss_percent,notes
+controlled-baseline-1,cubic,fq_codel,4.7087,1.2359,15.867,0,r8169 replaced by r8126; one fresh baseline before qdisc change
+fq-cubic-1,cubic,fq,4.7352,2.4860,15.049,0,native Ookla; nearby server held constant; RTL8126 IPv4 forced
+fq-cubic-2,cubic,fq,4.7162,1.6740,15.791,0,native Ookla; nearby server held constant; RTL8126 IPv4 forced
+fq-cubic-3,cubic,fq,4.7276,2.4472,14.823,0,native Ookla; nearby server held constant; RTL8126 IPv4 forced
+fq-bbr-1,bbr,fq,4.7362,4.6020,15.804,0,native Ookla; nearby server held constant; RTL8126 IPv4 forced
+fq-bbr-2,bbr,fq,4.7323,4.4765,16.031,0,native Ookla; nearby server held constant; RTL8126 IPv4 forced
+fq-bbr-3,bbr,fq,4.7456,4.3684,15.123,0,native Ookla; nearby server held constant; RTL8126 IPv4 forced
+windows-reference,n/a,n/a,4.36,4.62,n/a,0,Windows reference on same hardware/network; not measured by this repo

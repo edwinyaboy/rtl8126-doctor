@@ -1,0 +1,167 @@
+#!/bin/bash
+# Bind one Realtek RTL8126 PCI device to r8126.
+# Runtime-only PCI binding; never unloads a module.
+# Device: auto-detected; override with RTL8126_PCI_DEV if needed.
+
+set -u
+if [ -n "${RTL8126_TEST_BIN:-}" ]; then
+    PATH="${RTL8126_TEST_BIN}:${PATH}"
+fi
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+export PATH
+
+# shellcheck source=/dev/null
+. "${RTL8126_COMMON:-/usr/local/lib/rtl8126/common.sh}" || exit 1
+
+TAG="rtl8126-bind"
+LOGGER="${RTL8126_TEST_BIN:+${RTL8126_TEST_BIN}/}logger"
+DEV=""
+DEV_DIR=""
+
+log() {
+    printf '%s\n' "$*"
+    if [ -x "$LOGGER" ]; then
+        "$LOGGER" -t "$TAG" "$*" 2>/dev/null || true
+    fi
+}
+
+wait_for_driver() {
+    local want="$1" i cur
+    for ((i = 0; i < RTL8126_POLL_TRIES; i++)); do
+        cur="$(rtl8126_driver_of "$DEV_DIR" 2>/dev/null || true)"
+        [ "$cur" = "$want" ] && return 0
+        rtl8126_sleep 0.25
+    done
+    return 1
+}
+
+rollback_r8169() {
+    log "ERROR: r8126 binding failed; attempting rollback to r8169"
+    if rtl8126_restore_r8169 "$DEV"; then
+        log "ROLLBACK: r8169 restored and driver_override cleared"
+        return 0
+    fi
+    log "ERROR: ROLLBACK FAILED: ${RTL8126_RESTORE_ERROR:-unknown error}"
+    return 1
+}
+
+main() {
+    local cur ov i
+    if ! rtl8126_select_device "${RTL8126_PCI_DEV:-}" "${RTL8126_IFACE:-}" 0; then
+        log "ERROR: $RTL8126_SELECTION_ERROR"
+        return 1
+    fi
+    DEV="$RTL8126_SELECTED_PCI"
+    DEV_DIR="$RTL8126_SELECTED_DEV_DIR"
+
+    cur="$(rtl8126_driver_of "$DEV_DIR" 2>/dev/null || true)"
+    ov="$(cat "${DEV_DIR}/driver_override" 2>/dev/null || true)"
+    log "starting: device=${DEV} interface=${RTL8126_SELECTED_IFACE:-none} current_driver=${cur:-none} driver_override=${ov:-unset}"
+
+    if [ ! -e "${SYS_BUS_PCI_DRV}/r8126/bind" ]; then
+        if ! rtl8126_modprobe r8126; then
+            log "ERROR: modprobe r8126 failed; no binding changes attempted"
+            return 1
+        fi
+    fi
+    if [ ! -e "${SYS_BUS_PCI_DRV}/r8126/bind" ]; then
+        log "ERROR: r8126 driver is not registered after modprobe; no binding changes attempted"
+        return 1
+    fi
+
+    if [ "$cur" = "r8126" ] && [ "$ov" = "r8126" ]; then
+        if ! rtl8126_modprobe r8169 >/dev/null 2>&1; then
+            log "WARN: r8126 is bound, but recovery module r8169 could not be loaded"
+        fi
+        log "already configured: ${DEV} is bound to r8126 and driver_override=r8126; no change"
+        return 0
+    fi
+
+    case "$cur" in
+        r8126)
+            if ! rtl8126_write_override "$DEV_DIR" r8126; then
+                log "ERROR: could not set driver_override=r8126"
+                return 1
+            fi
+            log "r8126 already owns ${DEV}; set driver_override=r8126"
+            if ! rtl8126_modprobe r8169 >/dev/null 2>&1; then
+                log "WARN: r8126 is bound, but recovery module r8169 could not be loaded"
+            fi
+            log "SUCCESS: ${DEV} bound to r8126; driver_override=r8126"
+            return 0
+            ;;
+        r8169)
+            if ! rtl8126_write_override "$DEV_DIR" r8126; then
+                log "ERROR: could not set driver_override=r8126"
+                return 1
+            fi
+            log "set driver_override=r8126"
+            log "unbinding ${DEV} from r8169 (r8169 module stays loaded)"
+            if ! rtl8126_unbind_driver r8169 "$DEV"; then
+                log "ERROR: unbind from r8169 failed"
+                rollback_r8169
+                return 1
+            fi
+            ;;
+        "")
+            if ! rtl8126_write_override "$DEV_DIR" r8126; then
+                log "ERROR: could not set driver_override=r8126"
+                return 1
+            fi
+            log "device is unbound; set driver_override=r8126"
+            ;;
+        *)
+            log "ERROR: unexpected current driver '${cur}' for ${DEV}; refusing to modify"
+            return 1
+            ;;
+    esac
+
+    # Give udev a chance to attach r8126 automatically after unbind.
+    for ((i = 0; i < RTL8126_POLL_TRIES; i++)); do
+        cur="$(rtl8126_driver_of "$DEV_DIR" 2>/dev/null || true)"
+        [ -n "$cur" ] && break
+        rtl8126_sleep 0.25
+    done
+
+    cur="$(rtl8126_driver_of "$DEV_DIR" 2>/dev/null || true)"
+    if [ "$cur" != "r8126" ]; then
+        if [ -n "$cur" ]; then
+            log "ERROR: unexpected driver '${cur}' after unbind; expected r8126"
+            rollback_r8169
+            return 1
+        fi
+        log "device still unbound; explicitly binding ${DEV} to r8126"
+        if ! rtl8126_bind_driver r8126 "$DEV"; then
+            rtl8126_sleep 0.5
+            cur="$(rtl8126_driver_of "$DEV_DIR" 2>/dev/null || true)"
+            if [ "$cur" != "r8126" ]; then
+                log "ERROR: explicit bind to r8126 failed"
+                rollback_r8169
+                return 1
+            fi
+        fi
+    fi
+
+    if ! wait_for_driver r8126; then
+        log "ERROR: verification failed; ${DEV} is not owned by r8126"
+        rollback_r8169
+        return 1
+    fi
+    ov="$(cat "${DEV_DIR}/driver_override" 2>/dev/null || true)"
+    if [ "$ov" != "r8126" ]; then
+        log "ERROR: verification failed; driver_override is '${ov}' instead of r8126"
+        rollback_r8169
+        return 1
+    fi
+
+    if ! rtl8126_modprobe r8169 >/dev/null 2>&1; then
+        log "WARN: r8126 is bound, but recovery module r8169 could not be loaded"
+    fi
+    log "SUCCESS: ${DEV} bound to r8126; driver_override=r8126"
+    return 0
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+    exit $?
+fi

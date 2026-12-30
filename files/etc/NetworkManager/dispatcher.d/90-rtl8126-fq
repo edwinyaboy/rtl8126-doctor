@@ -1,0 +1,190 @@
+#!/bin/bash
+# NetworkManager dispatcher: configure the tested RTL8126 qdisc hierarchy.
+# Normal boot: mq 0: + fq_codel parent :1
+# Desired:     mq 1: + fq 8001: parent 1:1 with pacing enabled
+
+set -u
+if [ -n "${RTL8126_TEST_BIN:-}" ]; then
+    PATH="${RTL8126_TEST_BIN}:${PATH}"
+fi
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+export PATH
+
+# shellcheck source=/dev/null
+. "${RTL8126_COMMON:-/usr/local/lib/rtl8126/common.sh}" || exit 1
+
+IFACE="${1:-}"
+ACTION="${2:-}"
+TAG="rtl8126-qdisc"
+if [ -n "${RTL8126_TEST_BIN:-}" ]; then
+    TC="${RTL8126_TEST_BIN}/tc"
+    ETHTOOL="${RTL8126_TEST_BIN}/ethtool"
+    LOGGER="${RTL8126_TEST_BIN}/logger"
+else
+    TC="/usr/bin/tc"
+    ETHTOOL="/usr/bin/ethtool"
+    LOGGER="/usr/bin/logger"
+fi
+
+RECOVERY_PARAMS=""
+
+log() {
+    printf '%s\n' "$*"
+    if [ -x "$LOGGER" ]; then
+        "$LOGGER" -t "$TAG" "$*" 2>/dev/null || true
+    fi
+}
+
+refresh_qdisc() {
+    if ! rtl8126_qdisc_refresh "$TC" "$IFACE"; then
+        log "ERROR: tc qdisc show dev ${IFACE} failed"
+        return 1
+    fi
+    return 0
+}
+
+restore_original_leaf() {
+    local out command_params
+    local -a params=()
+    rtl8126_fq_codel_params_valid "$RECOVERY_PARAMS" || {
+        log "ERROR: no validated original fq_codel parameters available for recovery"
+        return 1
+    }
+    if ! command_params="$(rtl8126_fq_codel_restore_params "$RECOVERY_PARAMS")"; then
+        log "ERROR: could not convert validated original fq_codel parameters to tc arguments"
+        return 1
+    fi
+    read -r -a params <<< "$command_params"
+    if out=$("$TC" qdisc replace dev "$IFACE" parent 1:1 handle 8001: \
+        fq_codel "${params[@]}" 2>&1); then
+        log "restored original fq_codel configuration on parent 1:1"
+        return 0
+    fi
+    # A qdisc type change at an already-used handle is rejected by tc replace.
+    # Delete only our leaf and recreate it with the saved fq_codel parameters.
+    "$TC" qdisc del dev "$IFACE" parent 1:1 >/dev/null 2>&1 || true
+    if out=$("$TC" qdisc add dev "$IFACE" parent 1:1 handle 8001: \
+        fq_codel "${params[@]}" 2>&1); then
+        log "restored original fq_codel configuration on parent 1:1"
+        return 0
+    fi
+    log "ERROR: failed to restore original fq_codel configuration: ${out}"
+    return 1
+}
+
+attach_fq() {
+    local out prior_handle="$RTL8126_QDISC_LEAF_HANDLE"
+    if [ "$prior_handle" = "8001:" ]; then
+        # tc replace cannot change qdisc type while keeping an already-used
+        # handle; remove the validated fq_codel leaf, then add fq explicitly.
+        if ! out=$("$TC" qdisc del dev "$IFACE" parent 1:1 2>&1); then
+            log "ERROR: removing validated fq_codel leaf on parent 1:1 failed: ${out}"
+            restore_original_leaf
+            return 1
+        fi
+        if ! out=$("$TC" qdisc add dev "$IFACE" parent 1:1 handle 8001: \
+            fq pacing 2>&1); then
+            log "ERROR: adding fq pacing with handle 8001: failed: ${out}"
+            restore_original_leaf
+            return 1
+        fi
+    elif ! out=$("$TC" qdisc replace dev "$IFACE" parent 1:1 handle 8001: \
+        fq pacing 2>&1); then
+        log "ERROR: attaching fq pacing on parent 1:1 failed: ${out}"
+        restore_original_leaf
+        return 1
+    fi
+    if ! refresh_qdisc; then
+        restore_original_leaf
+        return 1
+    fi
+    if rtl8126_qdisc_is_desired; then
+        log "SUCCESS: ${IFACE} qdisc is mq 1: + fq 8001: parent 1:1 with pacing"
+        return 0
+    fi
+    log "ERROR: post-attach hierarchy/config mismatch: root=${RTL8126_QDISC_ROOT_KIND} ${RTL8126_QDISC_ROOT_HANDLE} leaves=${RTL8126_QDISC_LEAF_COUNT} kind=${RTL8126_QDISC_LEAF_KIND} handle=${RTL8126_QDISC_LEAF_HANDLE} parent=${RTL8126_QDISC_LEAF_PARENT} params=${RTL8126_QDISC_LEAF_PARAMS}"
+    restore_original_leaf
+    return 1
+}
+
+main() {
+    IFACE="${1:-}"
+    ACTION="${2:-}"
+    local pci_iface="" cur="" out txq=""
+    local -a recovery_params=()
+
+    [ -n "$IFACE" ] || return 0
+    [ "$ACTION" = "up" ] || return 0
+
+    # Only act on an interface whose canonical device link is an RTL8126.
+    if ! rtl8126_iface_name_valid "$IFACE" || \
+       ! pci_iface="$(rtl8126_iface_pci "$IFACE" 2>/dev/null)"; then
+        return 0
+    fi
+    if ! rtl8126_pci_matches "$pci_iface"; then
+        return 0
+    fi
+
+    DEV_DIR="${SYS_BUS_PCI_DEV}/${pci_iface}"
+    cur="$(rtl8126_driver_of "$DEV_DIR" 2>/dev/null || true)"
+    if [ "$cur" != "r8126" ]; then
+        log "not applying qdisc: ${pci_iface} driver is '${cur:-none}', expected r8126"
+        return 0
+    fi
+
+    txq=$("$ETHTOOL" -l "$IFACE" 2>/dev/null | awk '
+        BEGIN { sec = 0 }
+        /^Current hardware settings:/ { sec = 1; next }
+        sec && $1 == "TX:" { print $2; exit }
+    ')
+    if [ "$txq" != "1" ]; then
+        log "ERROR: ${IFACE} TX queue count is '${txq:-unknown}', expected 1; refusing to modify qdisc"
+        return 1
+    fi
+
+    if ! refresh_qdisc; then
+        return 1
+    fi
+
+    if rtl8126_qdisc_is_desired; then
+        log "already configured: ${IFACE} qdisc is mq 1: + fq 8001: parent 1:1 with validated pacing; no change"
+        return 0
+    fi
+
+    if rtl8126_qdisc_is_normal_boot; then
+        read -r -a recovery_params <<< "$RTL8126_QDISC_LEAF_PARAMS"
+        RECOVERY_PARAMS="${recovery_params[*]}"
+        log "normal boot hierarchy detected (mq 0: + fq_codel parent :1); recreating root as mq 1:"
+        if ! out=$("$TC" qdisc replace dev "$IFACE" root handle 1: mq 2>&1); then
+            log "ERROR: recreating mq root with handle 1: failed: ${out}"
+            return 1
+        fi
+        if ! refresh_qdisc; then
+            restore_original_leaf
+            return 1
+        fi
+        if ! rtl8126_qdisc_is_recoverable_mq1; then
+            log "ERROR: unexpected hierarchy after recreating mq 1: root=${RTL8126_QDISC_ROOT_HANDLE} leaves=${RTL8126_QDISC_LEAF_COUNT} kind=${RTL8126_QDISC_LEAF_KIND} parent=${RTL8126_QDISC_LEAF_PARENT} params=${RTL8126_QDISC_LEAF_PARAMS}"
+            restore_original_leaf
+            return 1
+        fi
+        attach_fq
+        return $?
+    fi
+
+    if rtl8126_qdisc_is_recoverable_mq1; then
+        read -r -a recovery_params <<< "$RTL8126_QDISC_LEAF_PARAMS"
+        RECOVERY_PARAMS="${recovery_params[*]}"
+        log "${IFACE} has mq 1: with validated fq_codel on 1:1; applying fq pacing"
+        attach_fq
+        return $?
+    fi
+
+    log "ERROR: unexpected qdisc topology or parameters for ${IFACE}: root=${RTL8126_QDISC_ROOT_KIND} ${RTL8126_QDISC_ROOT_HANDLE} leaves=${RTL8126_QDISC_LEAF_COUNT} kind=${RTL8126_QDISC_LEAF_KIND} handle=${RTL8126_QDISC_LEAF_HANDLE} parent=${RTL8126_QDISC_LEAF_PARENT}; refusing to modify"
+    return 1
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+    exit $?
+fi

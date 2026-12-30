@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rtl8126-doctor diagnostic report",
+  "description": "Version 1.0 machine-readable read-only diagnostic report.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "tool",
+    "generated_at",
+    "privacy",
+    "detection",
+    "system",
+    "adapters",
+    "interfaces",
+    "network",
+    "tcp",
+    "kernel_log",
+    "measurements",
+    "findings",
+    "assessment"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "tool": {
+      "type": "object",
+      "required": ["name", "version", "mode"],
+      "properties": {
+        "name": {"const": "rtl8126-doctor"},
+        "version": {"type": "string"},
+        "mode": {"const": "diagnose"}
+      }
+    },
+    "generated_at": {"type": "string"},
+    "privacy": {
+      "type": "object",
+      "required": ["redacted", "include_sensitive", "credentials_collected"],
+      "properties": {
+        "redacted": {"type": "boolean"},
+        "include_sensitive": {"type": "boolean"},
+        "credentials_collected": {"const": false}
+      }
+    },
+    "detection": {
+      "type": "object",
+      "required": ["status", "rtl8126_adapter_count", "interface_count"],
+      "properties": {
+        "status": {"type": "string"},
+        "reason": {"type": ["string", "null"]},
+        "rtl8126_adapter_count": {"type": "integer", "minimum": 0},
+        "interface_count": {"type": "integer", "minimum": 0}
+      }
+    },
+    "system": {
+      "type": "object",
+      "required": [
+        "distribution", "kernel", "hostname", "systemd",
+        "network_manager", "utilities", "dkms", "kernel_headers"
+      ]
+    },
+    "adapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "pci", "hardware", "driver", "interface_ids", "status"],
+        "properties": {
+          "id": {"type": "string"},
+          "pci": {"type": "object", "required": ["status", "bdf", "vendor_id", "device_id"]},
+          "hardware": {"type": "object", "required": ["status", "vendor_name", "device_name", "variant"]},
+          "driver": {"type": "object", "required": ["status", "current_driver", "module", "recovery_module", "firmware"]},
+          "interface_ids": {"type": "array", "items": {"type": "string"}},
+          "status": {"type": "string"}
+        }
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id", "name", "type", "is_rtl8126", "adapter_id", "owner_status",
+          "operational", "statistics", "link", "nic", "qdisc", "network_config"
+        ],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "is_rtl8126": {"type": "boolean"},
+          "adapter_id": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "required": ["manager", "devices", "default_routes", "coexistence"]
+    },
+    "tcp": {
+      "type": "object",
+      "required": ["status", "congestion_control", "available_algorithms", "bbr", "settings"]
+    },
+    "kernel_log": {
+      "type": "object",
+      "required": ["status", "source", "lines_examined", "events", "per_interface"]
+    },
+    "measurements": {
+      "type": "object",
+      "required": [
+        "throughput", "latency", "packet_loss", "stability",
+        "cpu_interrupt_bottleneck"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id", "title", "category", "severity", "evidence",
+          "explanation", "confidence", "status", "next_step"
+        ],
+        "properties": {
+          "rule_id": {"type": "string"},
+          "title": {"type": "string"},
+          "category": {"type": "string"},
+          "severity": {"enum": ["critical", "warning", "info"]},
+          "evidence": {"type": "array", "items": {"type": "string"}},
+          "explanation": {"type": "string"},
+          "confidence": {"enum": ["high", "medium", "low"]},
+          "status": {"enum": ["confirmed", "suspected"]},
+          "adapter_id": {"type": ["string", "null"]},
+          "interface_id": {"type": ["string", "null"]},
+          "next_step": {"type": "string"},
+          "suspected_bottleneck": {"type": "boolean"}
+        }
+      }
+    },
+    "assessment": {
+      "type": "object",
+      "required": ["summary", "suspected_bottlenecks", "recommended_next_steps", "measurements"]
+    }
+  }
+}

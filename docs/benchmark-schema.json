@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rtl8126-doctor benchmark report",
+  "description": "Version 1.0 benchmark report (mode lan/wan) and comparison wrapper metadata.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "report_type",
+    "tool",
+    "generated_at",
+    "mode",
+    "status",
+    "privacy",
+    "target",
+    "interface_fingerprint",
+    "hardware_key",
+    "reference_kernel",
+    "tool_info",
+    "plan",
+    "runs",
+    "aggregate",
+    "compatibility",
+    "diagnostic_context",
+    "hypotheses",
+    "history",
+    "limitations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "report_type": {
+      "const": "rtl8126-doctor-benchmark-report"
+    },
+    "mode": {
+      "enum": [
+        "lan",
+        "wan"
+      ]
+    },
+    "status": {
+      "enum": [
+        "COMPLETE",
+        "INCOMPLETE",
+        "FAILED",
+        "UNAVAILABLE",
+        "CANCELLED"
+      ]
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "name",
+        "version",
+        "mode"
+      ]
+    },
+    "privacy": {
+      "type": "object",
+      "required": [
+        "redacted",
+        "include_sensitive",
+        "credentials_collected"
+      ]
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "interface",
+        "bdf",
+        "vendor_id",
+        "device_id",
+        "subsystem_id",
+        "revision",
+        "driver",
+        "kernel_release"
+      ]
+    },
+    "compatibility": {
+      "type": "object",
+      "required": [
+        "mode",
+        "transport",
+        "protocol",
+        "interface_fingerprint",
+        "hardware_key",
+        "endpoint_fingerprint",
+        "direction",
+        "streams",
+        "duration_seconds",
+        "warmup_seconds",
+        "driver",
+        "kernel_release",
+        "server_selection",
+        "qdisc_fingerprint",
+        "qdisc_classification",
+        "tcp_congestion_control",
+        "offloads_fingerprint",
+        "link_speed_mbps",
+        "link_autoneg",
+        "link_duplex"
+      ]
+    },
+    "tool_info": {
+      "type": "object",
+      "required": [
+        "name",
+        "status",
+        "version",
+        "reason"
+      ]
+    },
+    "plan": {
+      "type": "object"
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "run_index",
+          "started_at",
+          "ended_at",
+          "duration_seconds",
+          "status",
+          "error",
+          "measurement",
+          "raw_result",
+          "telemetry_before",
+          "telemetry_after",
+          "telemetry_delta"
+        ],
+        "properties": {
+          "run_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "enum": [
+              "COMPLETE",
+              "INCOMPLETE",
+              "FAILED",
+              "CANCELLED",
+              "TIMED_OUT"
+            ]
+          },
+          "telemetry_delta": {
+            "type": "object",
+            "required": [
+              "interface_io",
+              "driver_statistics",
+              "cpu",
+              "softirqs",
+              "interrupts",
+              "tcp",
+              "link",
+              "competing_activity"
+            ]
+          }
+        }
+      }
+    },
+    "aggregate": {
+      "type": "object",
+      "required": [
+        "status",
+        "runs_requested",
+        "runs_executed",
+        "runs_complete",
+        "runs_incomplete",
+        "runs_failed",
+        "runs_cancelled",
+        "telemetry"
+      ]
+    },
+    "hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "title",
+          "severity",
+          "evidence",
+          "explanation",
+          "confidence",
+          "status",
+          "next_step"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "critical",
+              "warning",
+              "info"
+            ]
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "status": {
+            "enum": [
+              "confirmed",
+              "suspected"
+            ]
+          }
+        }
+      }
+    },
+    "diagnostic_context": {
+      "type": "object"
+    },
+    "history": {
+      "type": "object",
+      "required": [
+        "requested",
+        "saved"
+      ]
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

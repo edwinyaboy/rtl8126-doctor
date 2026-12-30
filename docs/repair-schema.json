@@ -1,0 +1,609 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rtl8126-doctor repair action report",
+  "description": "Version 1.0 action/status/plan/experiment/recovery report wrapper. Journal and best-known records are local root-only state and use the same schema_version; experiment reports include the durable transaction phase and step state.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "report_type",
+    "tool",
+    "generated_at",
+    "action",
+    "status",
+    "changed_configuration",
+    "privacy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "report_type": {
+      "const": "rtl8126-doctor-repair-action"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "plan",
+        "status",
+        "recover",
+        "experiment",
+        "guided",
+        "rollback",
+        "restore-best",
+        "persist"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PLAN",
+        "STATUS",
+        "REFUSED",
+        "AWAITING_APPROVAL",
+        "AWAITING_HIGH_RISK_APPROVAL",
+        "CRITICAL_REFUSED",
+        "INCOMPATIBLE_HARDWARE",
+        "INCOMPATIBLE_ENVIRONMENT",
+        "DRIFT_REFUSED",
+        "STOPPED_ROLLBACK_ATTENTION",
+        "STOPPED",
+        "COMPLETED_NO_MORE_CANDIDATES",
+        "RECOVERED",
+        "PERSISTED",
+        "PLANNED",
+        "APPLYING",
+        "APPLIED",
+        "VALIDATING",
+        "VALIDATED",
+        "ROLLING_BACK",
+        "ROLLBACK_FAILED",
+        "ROLLBACK_BLOCKED_DRIFT",
+        "REBOOT_STALE",
+        "ROLLED_BACK",
+        "BENCHMARKING",
+        "EVALUATING",
+        "KEPT",
+        "FAILED",
+        "ABORTED"
+      ]
+    },
+    "changed_configuration": {
+      "description": "True when this action changed or restored runtime configuration; false for read-only plans, status checks or no-op outcomes.",
+      "type": "boolean"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "candidate_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "awaiting_approval": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "candidate_id",
+            "risk",
+            "command"
+          ],
+          "properties": {
+            "candidate_id": {
+              "type": "string"
+            },
+            "risk": {
+              "enum": [
+                "LOW",
+                "MODERATE",
+                "HIGH",
+                "CRITICAL"
+              ]
+            },
+            "command": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "name",
+        "version",
+        "mode"
+      ],
+      "properties": {
+        "name": {
+          "const": "rtl8126-doctor"
+        },
+        "version": {
+          "type": "string"
+        },
+        "mode": {
+          "const": "repair"
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "required": [
+        "redacted",
+        "include_sensitive",
+        "credentials_collected"
+      ],
+      "properties": {
+        "redacted": {
+          "type": "boolean"
+        },
+        "include_sensitive": {
+          "type": "boolean"
+        },
+        "credentials_collected": {
+          "const": false
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "target",
+        "baseline_validation",
+        "remote_session",
+        "independent_recovery_path",
+        "diagnostic_context",
+        "candidates",
+        "excluded_critical",
+        "rule"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "candidate",
+              "eligible",
+              "reasons",
+              "evidence_count",
+              "requires_individual_high_risk_approval"
+            ],
+            "properties": {
+              "eligible": {
+                "type": "boolean"
+              },
+              "evidence_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "requires_individual_high_risk_approval": {
+                "type": "boolean"
+              },
+              "candidate": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "description",
+                  "risk",
+                  "apply_operation",
+                  "rollback_operation",
+                  "implemented"
+                ],
+                "properties": {
+                  "risk": {
+                    "enum": [
+                      "LOW",
+                      "MODERATE",
+                      "HIGH",
+                      "CRITICAL"
+                    ]
+                  },
+                  "implemented": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "classification": {
+                "enum": [
+                  "ELIGIBLE",
+                  "INELIGIBLE",
+                  "ALREADY_AT_TARGET"
+                ]
+              },
+              "already_at_target": {
+                "type": "boolean"
+              },
+              "benchmark_requirement": {
+                "enum": [
+                  "REQUIRED",
+                  "OPTIONAL"
+                ]
+              }
+            }
+          }
+        },
+        "excluded_critical": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "candidate_id",
+              "risk",
+              "reason",
+              "description"
+            ],
+            "properties": {
+              "risk": {
+                "const": "CRITICAL"
+              }
+            }
+          }
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "record_type",
+        "started_at",
+        "finished_at",
+        "status",
+        "experiments",
+        "stopped_reason",
+        "awaiting_approval",
+        "approved_high_risk_ids"
+      ],
+      "properties": {
+        "record_type": {
+          "const": "rtl8126-doctor-repair-session"
+        },
+        "experiments": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "experiments": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "experiment": {
+      "type": "object",
+      "required": [
+        "experiment_id",
+        "candidate_id",
+        "risk",
+        "status",
+        "target",
+        "declared_change"
+      ],
+      "properties": {
+        "risk": {
+          "enum": [
+            "LOW",
+            "MODERATE",
+            "HIGH",
+            "CRITICAL"
+          ]
+        },
+        "declared_change": {
+          "type": "object",
+          "required": [
+            "variable",
+            "from",
+            "to"
+          ]
+        },
+        "persistence": {
+          "type": "object",
+          "required": [
+            "status",
+            "automatic"
+          ],
+          "properties": {
+            "automatic": {
+              "const": false
+            },
+            "status": {
+              "enum": [
+                "NOT_PERSISTED",
+                "PERSISTED",
+                "ROLLED_BACK",
+                "FAILED",
+                "ROLLBACK_INCOMPLETE"
+              ]
+            }
+          }
+        },
+        "interface_attention": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "status",
+                "original_interface",
+                "present",
+                "observed_interfaces",
+                "reason"
+              ],
+              "properties": {
+                "status": {
+                  "enum": [
+                    "OK",
+                    "ATTENTION_REQUIRED"
+                  ]
+                },
+                "present": {
+                  "type": "boolean"
+                },
+                "observed_interfaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "verification": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "benchmark_mode": {
+          "enum": [
+            "CONFIGURATION_ONLY",
+            "CONTROLLED_COMPARISON"
+          ]
+        },
+        "baseline_provided": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "PLANNED",
+            "APPLYING",
+            "APPLIED",
+            "VALIDATING",
+            "VALIDATED",
+            "ROLLING_BACK",
+            "ROLLBACK_FAILED",
+            "ROLLBACK_BLOCKED_DRIFT",
+            "REBOOT_STALE",
+            "ROLLED_BACK",
+            "BENCHMARKING",
+            "EVALUATING",
+            "KEPT",
+            "FAILED",
+            "ABORTED"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manual_recovery": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backup_dir": {
+          "type": "string"
+        },
+        "boot_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transaction": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "rollback": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "qdisc_restored": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "environment_attention": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "environment_verification": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "evaluation": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "best_known": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "recovered": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "pending_recovery": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "experiment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "candidate_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "recover",
+              "mark_aborted",
+              "manual_required"
+            ]
+          },
+          "journal_error": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "boot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "pending_before": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "benchmark_mode": {
+      "enum": [
+        "CONFIGURATION_ONLY",
+        "CONTROLLED_COMPARISON"
+      ]
+    },
+    "baseline_provided": {
+      "type": "boolean"
+    },
+    "baseline_requirement": {
+      "type": "object"
+    },
+    "live_configuration": {
+      "type": "object"
+    },
+    "last_applied_repair": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "available_rollback_snapshot": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rollback_verified": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "recovery_required": {
+      "type": "boolean"
+    },
+    "newest_transaction": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "journal_errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "reason"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
