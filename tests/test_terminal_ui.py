@@ -1261,7 +1261,9 @@ class TerminalUIInteractionTests(unittest.TestCase):
         self.assertEqual(app.exit_code, 1)
         self.assertEqual(app.menu.prompt, "Report verification failed")
         self.assertFalse(app.menu.allow_back)
-        self.assertEqual(app.menu.options, ["View diagnostic findings", "Exit"])
+        self.assertEqual(
+            app.menu.options, ["[1] View Diagnostic Findings", "[2] Exit"]
+        )
         failure_text = "\n".join(app.menu.body)
         self.assertIn("assessment", failure_text.lower())
 
@@ -1296,8 +1298,8 @@ class TerminalUIInteractionTests(unittest.TestCase):
         self.assertEqual(app.exit_code, 1)
         self.assertFalse(app.game.finalized)
 
-    def test_main_menu_findings_approval_cancel_and_result_flow(self):
-        calls = {"plan": 0, "repair": 0}
+    def test_main_menu_findings_approval_cancel_result_and_revert_flow(self):
+        calls = {"plan": 0, "repair": 0, "revert": 0}
         plan_report = {
             "status": "PLAN",
             "plan": {
@@ -1338,75 +1340,262 @@ class TerminalUIInteractionTests(unittest.TestCase):
                 },
             }
 
-        app = InteractiveApp(96, 32, plan_loader=plan_loader, repair_runner=repair_runner)
+        def revert_runner():
+            calls["revert"] += 1
+            return {"status": "ROLLED_BACK", "changed_configuration": True}
+
+        app = InteractiveApp(
+            96,
+            32,
+            plan_loader=plan_loader,
+            repair_runner=repair_runner,
+            revert_runner=revert_runner,
+        )
         _finish_to_main_menu(self, app)
         main = app.menu
-        self.assertEqual(main.prompt, "Continue with repair?")
+        self.assertEqual(main.prompt, "What would you like to do?")
         self.assertEqual(
             main.options,
-            ["Apply recommended fix", "View diagnostic findings", "Exit"],
+            [
+                "[1] Attempt Suggested Fix(es)",
+                "[2] Revert All Changes",
+                "[3] View Diagnostic Findings",
+                "[4] Exit",
+            ],
         )
         main_text = "\n".join(main.body)
         self.assertIn("Findings: 1", main_text)
         self.assertIn("Synthetic warning finding", main_text)
         self.assertIn("WARNING:", main_text)
+        self.assertIn("No changes have been made yet.", main_text)
 
-        # View findings uses the same paused presentation and returns to the same menu.
-        app.handle_key("down")
-        app.handle_key("enter")
+        # Number keys select a visible menu option directly. View findings
+        # keeps the paused presentation and returns to the same main menu.
+        app.handle_key("3")
         self.assertIsNot(app.menu, main)
         self.assertEqual(app.menu.prompt, "Diagnostic findings")
         self.assertIn("[WARNING] Synthetic warning finding", "\n".join(app.menu.body))
         self.assertIn("evidence: synthetic evidence line", "\n".join(app.menu.body))
         app.handle_key("escape")
         self.assertIs(app.menu, main)
-        self.assertEqual(main.selected, 1)
+        self.assertEqual(main.selected, 2)
 
-        # Apply recommendation first opens a planning/approval dialog, not a change.
-        app.handle_key("up")
-        self.assertEqual(main.selected, 0)
-        app.handle_key("enter")
+        # Attempt Suggested Fix(es) first opens a read-only planning/approval
+        # dialog, never a change.
+        app.handle_key("1")
         self.assertEqual(app.mode, "plan_pending")
-        self.assertEqual(calls, {"plan": 0, "repair": 0})
+        self.assertEqual(calls, {"plan": 0, "repair": 0, "revert": 0})
         app.execute_pending_plan()
-        self.assertEqual(calls, {"plan": 1, "repair": 0})
+        self.assertEqual(calls, {"plan": 1, "repair": 0, "revert": 0})
         approval = app.menu
-        self.assertEqual(approval.prompt, "Apply recommended fix?")
-        self.assertEqual(approval.options, ["Cancel", "Apply recommended fix"])
-        self.assertEqual(approval.selected, 0)
+        self.assertEqual(approval.prompt, "Attempt this suggested fix?")
+        self.assertEqual(
+            approval.options, ["[1] Yes, attempt the fix", "[2] No, go back"]
+        )
+        self.assertEqual(approval.selected, 1)  # Safe default is to go back.
         approval_text = "\n".join(approval.body)
         self.assertIn("Enable validated fq pacing", approval_text)
         self.assertIn("tc qdisc delete/add on parent 1:1", approval_text)
         self.assertIn("restore captured original qdisc parameters", approval_text)
         self.assertIn("root (runtime qdisc)", approval_text)
 
-        # Cancellation executes no repair and returns to the preserved main menu.
+        # The default Enter choice cancels and executes no repair.
         app.handle_key("enter")
         self.assertIs(app.menu, main)
-        self.assertEqual(calls, {"plan": 1, "repair": 0})
+        self.assertEqual(calls, {"plan": 1, "repair": 0, "revert": 0})
 
-        # Explicit affirmative selection executes the existing repair runner only then.
+        # The explicit yes option executes the existing repair runner only then.
+        app.handle_key("1")
         self.assertEqual(main.selected, 0)
-        app.handle_key("enter")
         app.execute_pending_plan()
         approval = app.menu
-        app.handle_key("down")
-        self.assertEqual(approval.selected, 1)
-        app.handle_key("enter")
+        app.handle_key("1")
         self.assertEqual(app.mode, "repair_pending")
         self.assertEqual(calls["repair"], 0)
         app.execute_pending_repair()
         self.assertEqual(calls["repair"], 1)
         self.assertEqual(app.mode, "menu")
-        self.assertEqual(app.menu.prompt, "Repair result")
+        self.assertEqual(app.menu.prompt, "Suggested fix result")
         result_text = "\n".join(app.menu.body)
         self.assertIn("Status: VALIDATED", result_text)
         self.assertIn("Changed configuration: yes", result_text)
         self.assertIn("Rollback:", result_text)
-        self.assertIn("Back to menu", app.menu.options)
-        self.assertIn("Exit", app.menu.options)
-        app.handle_key("enter")
+        self.assertEqual(app.menu.options, ["[1] Back to menu", "[2] Exit"])
+        app.handle_key("1")
         self.assertIs(app.menu, main)
+        self.assertEqual(main.selected, 0)
+
+        # Revert All Changes runs only after its menu selection and returns a
+        # plain-language result before going back to the same menu.
+        app.handle_key("2")
+        self.assertEqual(app.mode, "revert_pending")
+        self.assertEqual(calls["revert"], 0)
+        app.execute_pending_revert()
+        self.assertEqual(calls["revert"], 1)
+        self.assertEqual(app.mode, "menu")
+        self.assertEqual(app.menu.prompt, "Changes reverted")
+        self.assertIn("previous settings have been restored", "\n".join(app.menu.body))
+        app.handle_key("1")
+        self.assertIs(app.menu, main)
+
+    def test_revert_runner_rolls_back_all_applied_repairs_newest_first(self):
+        status = {
+            "status": "STATUS",
+            "experiments": [
+                {"experiment_id": "exp-old", "status": "VALIDATED"},
+                {"experiment_id": "exp-failed", "status": "ROLLBACK_FAILED"},
+                {"experiment_id": "exp-new", "status": "KEPT"},
+                {"experiment_id": "exp-older-rolled", "status": "ROLLED_BACK"},
+            ],
+        }
+        calls = []
+
+        def fake_cli(arguments, *, include_sensitive=False):
+            calls.append(list(arguments))
+            if arguments[:2] == ["repair", "status"]:
+                return status
+            experiment_id = arguments[arguments.index("--experiment") + 1]
+            return {
+                "status": "ROLLED_BACK",
+                "changed_configuration": True,
+                "experiment": {"experiment_id": experiment_id},
+            }
+
+        with mock.patch.object(
+            terminal_ui, "_local_cli_json", side_effect=fake_cli
+        ):
+            result = terminal_ui.default_revert_runner()
+        self.assertEqual(result["status"], "ROLLED_BACK")
+        self.assertTrue(result["changed_configuration"])
+        rollback_ids = [
+            call[call.index("--experiment") + 1]
+            for call in calls
+            if call[:2] == ["repair", "rollback"]
+        ]
+        self.assertEqual(rollback_ids, ["exp-new", "exp-old"])
+
+    def test_revert_runner_reports_no_changes_and_partial_failure(self):
+        with mock.patch.object(
+            terminal_ui,
+            "_local_cli_json",
+            return_value={"status": "STATUS", "experiments": []},
+        ):
+            empty = terminal_ui.default_revert_runner()
+        self.assertEqual(empty["status"], "NO_CHANGES")
+
+        def failing_cli(arguments, *, include_sensitive=False):
+            if arguments[:2] == ["repair", "status"]:
+                return {
+                    "status": "STATUS",
+                    "experiments": [{"experiment_id": "exp-1", "status": "VALIDATED"}],
+                }
+            return {
+                "status": "ROLLBACK_BLOCKED_DRIFT",
+                "error": "live setting changed outside the tool",
+                "changed_configuration": False,
+                "experiment": {
+                    "manual_recovery": "Inspect the saved snapshot before retrying."
+                },
+            }
+
+        with mock.patch.object(
+            terminal_ui, "_local_cli_json", side_effect=failing_cli
+        ):
+            failed = terminal_ui.default_revert_runner()
+        self.assertEqual(failed["status"], "ROLLBACK_BLOCKED_DRIFT")
+        self.assertIn("outside the tool", failed["error"])
+
+        app = InteractiveApp(96, 32, revert_runner=lambda: failed)
+        _finish_to_main_menu(self, app)
+        app.handle_key("2")
+        self.assertEqual(app.mode, "revert_pending")
+        app.execute_pending_revert()
+        self.assertEqual(app.menu.prompt, "Could not revert all changes")
+        self.assertIn("Status: ROLLBACK_BLOCKED_DRIFT", "\n".join(app.menu.body))
+        self.assertIn("No further changes will be made automatically.", "\n".join(app.menu.body))
+
+    def test_revert_runner_recovers_interrupted_repair_before_rollback(self):
+        calls = []
+        statuses = iter([
+            {
+                "status": "STATUS",
+                "pending_recovery": [
+                    {
+                        "experiment_id": "exp-interrupted",
+                        "candidate_id": "qdisc_mq_fq_pacing",
+                        "status": "APPLYING",
+                        "action": "recover",
+                    }
+                ],
+                "experiments": [
+                    {"experiment_id": "exp-interrupted", "status": "APPLYING"}
+                ],
+            },
+            {
+                "status": "STATUS",
+                "pending_recovery": [],
+                "experiments": [
+                    {"experiment_id": "exp-interrupted", "status": "ROLLED_BACK"}
+                ],
+            },
+        ])
+
+        def fake_cli(arguments, *, include_sensitive=False):
+            calls.append(list(arguments))
+            if arguments[:2] == ["repair", "status"]:
+                return next(statuses)
+            if arguments[:2] == ["repair", "recover"]:
+                return {"status": "RECOVERED", "changed_configuration": True}
+            raise AssertionError(arguments)
+
+        with mock.patch.object(
+            terminal_ui, "_local_cli_json", side_effect=fake_cli
+        ):
+            result = terminal_ui.default_revert_runner()
+        self.assertEqual(result["status"], "ROLLED_BACK")
+        self.assertTrue(result["changed_configuration"])
+        self.assertEqual(
+            [call[:2] for call in calls],
+            [["repair", "status"], ["repair", "recover"], ["repair", "status"]],
+        )
+
+    def test_revert_runner_reports_unresolved_interrupted_repair(self):
+        def fake_cli(arguments, *, include_sensitive=False):
+            if arguments[:2] == ["repair", "status"]:
+                return {
+                    "status": "STATUS",
+                    "pending_recovery": [
+                        {
+                            "experiment_id": "exp-blocked",
+                            "status": "ROLLBACK_BLOCKED_DRIFT",
+                            "action": "manual_required",
+                            "reason": "unrelated live change detected",
+                        }
+                    ],
+                    "experiments": [],
+                }
+            if arguments[:2] == ["repair", "recover"]:
+                return {"status": "RECOVERED", "changed_configuration": False}
+            raise AssertionError(arguments)
+
+        with mock.patch.object(
+            terminal_ui, "_local_cli_json", side_effect=fake_cli
+        ):
+            result = terminal_ui.default_revert_runner()
+        self.assertEqual(result["status"], "RECOVERY_REQUIRED")
+        self.assertIn("unrelated live change detected", result["error"])
+        self.assertEqual(
+            result["pending_recovery"][0]["experiment_id"], "exp-blocked"
+        )
+
+        app = InteractiveApp(96, 32, revert_runner=lambda: result)
+        _finish_to_main_menu(self, app)
+        app.handle_key("2")
+        app.execute_pending_revert()
+        text = "\n".join(app.menu.body)
+        self.assertEqual(app.menu.prompt, "Could not revert all changes")
+        self.assertIn("Needs attention:", text)
+        self.assertIn("unrelated live change detected", text)
 
     def test_exit_destruction_only_on_explicit_exit_and_interrupt_is_clean(self):
         app = InteractiveApp(96, 32)
@@ -1415,7 +1604,8 @@ class TerminalUIInteractionTests(unittest.TestCase):
         self.assertFalse(app.game.exit_active)
         app.handle_key("down")
         app.handle_key("down")
-        self.assertEqual(main.selected, 2)
+        app.handle_key("down")
+        self.assertEqual(main.selected, 3)
         app.handle_key("enter")
         self.assertEqual(app.mode, "exit")
         self.assertTrue(app.game.exit_active)
@@ -1561,12 +1751,10 @@ class TerminalBackendTests(unittest.TestCase):
                     state["opening_key_sent"] = True
                     return 10  # Enter on PLAY, before any diagnostics start.
                 text = self.last_frame.plain if self.last_frame is not None else ""
-                if "Continue with repair?" in text:
+                if "What would you like to do?" in text:
                     state["menu_key_stage"] += 1
-                    if state["menu_key_stage"] in (1, 2):
-                        return terminal_ui.curses.KEY_DOWN
-                    if state["menu_key_stage"] == 3:
-                        return 10  # Exit from the paused results menu.
+                    if state["menu_key_stage"] == 1:
+                        return ord("4")  # Number-key shortcut for Exit.
                 return -1
 
             def close(self):
@@ -1618,14 +1806,14 @@ class TerminalBackendTests(unittest.TestCase):
         self.assertEqual(collect_calls, [False])
         self.assertEqual(len(verify_calls), 1)
         self.assertEqual(verify_calls[0]["schema_version"], "1.0")
-        self.assertEqual(state["menu_key_stage"], 3)
+        self.assertEqual(state["menu_key_stage"], 1)
 
         plain_frames = [frame.plain for frame in drawn_frames]
         self.assertTrue(any("RTL8126 DOCTOR" in text for text in plain_frames))
         self.assertTrue(any("SCORE 00000" in text for text in plain_frames))
         self.assertTrue(any("BOSS HP [" in text for text in plain_frames))
         self.assertTrue(any("SCAN COMPLETE" in text for text in plain_frames))
-        self.assertTrue(any("Continue with repair?" in text for text in plain_frames))
+        self.assertTrue(any("What would you like to do?" in text for text in plain_frames))
         self.assertTrue(any("PAUSED" in text for text in plain_frames))
         self.assertTrue(any("GAME OVER" in text for text in plain_frames))
 

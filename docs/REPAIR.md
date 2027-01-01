@@ -85,6 +85,36 @@ benchmarks use the same iperf3/Ookla tool and traffic rules;
 fingerprint. Missing baseline tools/endpoints, invalid supplied baselines or
 drift refuse before any change.
 
+## Simple interactive menu
+
+For ordinary use, start the arcade-style terminal and let the diagnostic scan
+finish:
+
+```bash
+./rtl8126-doctor interactive
+```
+
+The pause menu after the scan keeps the repair choices deliberately simple:
+
+```text
+[1] Attempt Suggested Fix(es)
+[2] Revert All Changes
+[3] View Diagnostic Findings
+[4] Exit
+```
+
+Use the arrow keys and Enter, or press the matching number key. **Attempt
+Suggested Fix(es)** runs the same read-only plan first, shows a plain-language
+approval dialog, and executes only the suggested fix you explicitly approve.
+**Revert All Changes** restores every repair that this tool applied, newest
+first, using the existing audited rollback path. It also recovers an
+interrupted repair through the existing recovery path before continuing. If a
+rollback is blocked, the menu reports the error and makes no further automatic
+changes. The detailed
+`repair plan`, `repair experiment`, `repair rollback`, `repair recover` and
+`repair status` commands above remain available for advanced control and
+scripting.
+
 ## Candidate registry
 
 Candidates are typed records in `rtl8126_doctor/repair_registry.py`. User/model

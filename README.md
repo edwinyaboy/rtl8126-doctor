@@ -116,9 +116,21 @@ progress display:
 ./rtl8126-doctor interactive
 ```
 
-Viewing the diagnostic this way does not change the system. If you choose a
-repair from the menu, the tool asks for approval first and follows the same
-safety and rollback rules described below.
+Viewing the diagnostic this way does not change the system. When the scan
+finishes, a simple Space Invaders-style menu offers the main choices:
+
+```text
+[1] Attempt Suggested Fix(es)
+[2] Revert All Changes
+[3] View Diagnostic Findings
+[4] Exit
+```
+
+Choose with the arrow keys and Enter, or press the number key directly. A
+repair is still explained and approved before anything changes, and it follows
+the same safety and rollback rules described below. Revert All Changes restores
+all repairs that were applied by the tool, newest first, and recovers an
+interrupted repair when needed.
 
 **Machine-readable report.** Save a JSON report for scripts or later review:
 

@@ -1759,6 +1759,110 @@ def default_repair_runner(candidate: dict, *, include_sensitive: bool = False) -
     return _local_cli_json(args, include_sensitive=include_sensitive)
 
 
+def default_revert_runner(*, include_sensitive: bool = False) -> dict:
+    """Restore every currently applied repair, newest first, via existing CLI actions."""
+    status_report = _local_cli_json(
+        ["repair", "status", "--json"], include_sensitive=include_sensitive
+    )
+    if status_report.get("status") == "ERROR":
+        return status_report
+    pending = status_report.get("pending_recovery") or []
+    recover_report: dict | None = None
+    if pending:
+        # An interrupted repair may still own a live change. Recover it
+        # through the existing explicit recovery path before normal rollback.
+        recover_report = _local_cli_json(
+            ["repair", "recover", "--json"], include_sensitive=include_sensitive
+        )
+        if recover_report.get("status") != "RECOVERED":
+            return {
+                "status": recover_report.get("status", "ERROR"),
+                "error": recover_report.get("error")
+                or "could not recover an interrupted repair",
+                "changed_configuration": bool(
+                    recover_report.get("changed_configuration")
+                ),
+                "pending_recovery": pending,
+                "recovery": recover_report,
+            }
+        status_report = _local_cli_json(
+            ["repair", "status", "--json"], include_sensitive=include_sensitive
+        )
+        if status_report.get("status") == "ERROR":
+            return status_report
+        remaining = status_report.get("pending_recovery") or []
+        if remaining:
+            first = remaining[0] if isinstance(remaining[0], dict) else {}
+            return {
+                "status": "RECOVERY_REQUIRED",
+                "error": first.get("reason")
+                or "an interrupted repair still needs attention",
+                "changed_configuration": bool(
+                    recover_report.get("changed_configuration")
+                ),
+                "pending_recovery": remaining,
+                "recovery": recover_report,
+            }
+    experiments = status_report.get("experiments") or []
+    applied = [
+        entry for entry in experiments
+        if isinstance(entry, dict) and entry.get("status") in ("VALIDATED", "KEPT")
+    ]
+    recovered_changes = bool(
+        recover_report and recover_report.get("changed_configuration")
+    )
+    if not applied:
+        return {
+            "status": "ROLLED_BACK" if recovered_changes else "NO_CHANGES",
+            "changed_configuration": recovered_changes,
+            "experiments": [],
+            **({"recovery": recover_report} if recover_report else {}),
+        }
+    results: list[dict] = []
+    for entry in reversed(applied):
+        experiment_id = entry.get("experiment_id")
+        if not experiment_id:
+            return {
+                "status": "ERROR",
+                "error": "saved repair record has no experiment ID",
+                "changed_configuration": recovered_changes or any(
+                    bool(item.get("changed_configuration")) for item in results
+                ),
+                "experiments": results,
+            }
+        result = _local_cli_json(
+            ["repair", "rollback", "--experiment", str(experiment_id), "--json"],
+            include_sensitive=include_sensitive,
+        )
+        results.append(result)
+        if result.get("status") != "ROLLED_BACK":
+            return {
+                "status": result.get("status", "ERROR"),
+                "error": result.get("error"),
+                "changed_configuration": recovered_changes or any(
+                    bool(item.get("changed_configuration")) for item in results
+                ),
+                "experiments": results,
+            }
+    return {
+        "status": "ROLLED_BACK",
+        "changed_configuration": recovered_changes or any(
+            bool(item.get("changed_configuration")) for item in results
+        ),
+        "experiments": results,
+    }
+
+
+ATTEMPT_FIX_OPTION = "[1] Attempt Suggested Fix(es)"
+REVERT_ALL_OPTION = "[2] Revert All Changes"
+VIEW_FINDINGS_OPTION = "[3] View Diagnostic Findings"
+EXIT_MENU_OPTION = "[4] Exit"
+BACK_TO_MENU_OPTION = "[1] Back to menu"
+EXIT_RESULT_OPTION = "[2] Exit"
+APPROVE_FIX_OPTION = "[1] Yes, attempt the fix"
+CANCEL_FIX_OPTION = "[2] No, go back"
+
+
 def _compact_text(value, limit: int = 240) -> str:
     if isinstance(value, dict):
         text = json.dumps(value, sort_keys=True, ensure_ascii=False)
@@ -1781,6 +1885,7 @@ class InteractiveApp:
         include_sensitive: bool = False,
         plan_loader=None,
         repair_runner=None,
+        revert_runner=None,
     ):
         self.width = width
         self.height = height
@@ -1794,6 +1899,9 @@ class InteractiveApp:
             lambda candidate: default_repair_runner(
                 candidate, include_sensitive=include_sensitive
             )
+        )
+        self.revert_runner = revert_runner or (
+            lambda: default_revert_runner(include_sensitive=include_sensitive)
         )
         self.report: dict | None = None
         self.error: str | None = None
@@ -1847,7 +1955,7 @@ class InteractiveApp:
                 failures.append(detail)
         if not failures:
             failures.append("diagnostic report verification failed")
-        options = ["View diagnostic findings", "Exit"] if self.report is not None else ["Exit"]
+        options = ["[1] View Diagnostic Findings", "[2] Exit"] if self.report is not None else ["[1] Exit"]
         self._main_menu = None
         self._approval_menu = None
         self.menu = PauseMenu(
@@ -1959,12 +2067,18 @@ class InteractiveApp:
                 body.append(f"... and {len(serious) - 2} more warnings/critical findings")
         else:
             body.append("No warning or critical findings were reported.")
+        body.append("No changes have been made yet.")
         return PauseMenu(
-            prompt="Continue with repair?",
+            prompt="What would you like to do?",
             body=body,
-            options=["Apply recommended fix", "View diagnostic findings", "Exit"],
+            options=[
+                ATTEMPT_FIX_OPTION,
+                REVERT_ALL_OPTION,
+                VIEW_FINDINGS_OPTION,
+                EXIT_MENU_OPTION,
+            ],
             selected=0,
-            footer=["Enter: Select", "Esc: Exit"],
+            footer=["Up/Down or number keys: Choose", "Enter: Select", "Esc: Exit"],
             allow_back=False,
         )
 
@@ -1993,17 +2107,31 @@ class InteractiveApp:
 
     def _start_plan_pending(self) -> None:
         self.mode = "plan_pending"
-        self._set_working("Checking which repairs are available...")
+        self._set_working("Checking which suggested fixes are available...")
 
     def _start_repair_pending(self) -> None:
         self.mode = "repair_pending"
-        self._set_working("Running the repair. This can take a few minutes...")
+        self._set_working("Running the suggested fix. This can take a few minutes...")
+
+    def _start_revert_pending(self) -> None:
+        self.mode = "revert_pending"
+        self._set_working("Reverting your changes...")
+
+    @staticmethod
+    def _option_action(option: str) -> str:
+        if option.startswith("[") and "] " in option:
+            return option.split("] ", 1)[1].strip()
+        return option
 
     def _select_option(self, option: str) -> None:
-        if option == "Apply recommended fix":
+        action = self._option_action(option)
+        if action == "Attempt Suggested Fix(es)":
             self._start_plan_pending()
             return
-        if option == "View diagnostic findings":
+        if action == "Revert All Changes":
+            self._start_revert_pending()
+            return
+        if action in ("View Diagnostic Findings", "View diagnostic findings"):
             self.menu = PauseMenu(
                 prompt="Diagnostic findings",
                 body=self._findings_lines(),
@@ -2015,21 +2143,28 @@ class InteractiveApp:
             )
             self.mode = "menu"
             return
-        if option == "Exit":
+        if action == "Exit":
             self.request_exit()
             return
-        if option == "Cancel":
+        if action in ("No, go back", "Cancel"):
             self._approval_menu = None
             self._restore_main_menu()
             return
-        if option == "Back to menu":
-            self._restore_main_menu()
-            return
-        if option == "Back":
+        if action in ("Back to menu", "Back"):
             self._restore_main_menu()
             return
         # Unknown option: return safely to the main menu/exit.
         self._restore_main_menu()
+
+    def _activate_option(self, menu: PauseMenu) -> None:
+        option = menu.selected_option()
+        if option is None:
+            return
+        if menu is self._approval_menu and self._option_action(option) == "Yes, attempt the fix":
+            # Affirmative option in the paused approval dialog.
+            self._start_repair_pending()
+            return
+        self._select_option(option)
 
     def handle_key(self, key: str) -> None:
         if self.mode == "opening":
@@ -2058,14 +2193,13 @@ class InteractiveApp:
             menu.move(-1)
         elif key in ("down", "j"):
             menu.move(1)
+        elif key.isdigit():
+            index = int(key) - 1
+            if 0 <= index < len(menu.options):
+                menu.selected = index
+                self._activate_option(menu)
         elif key == "enter":
-            option = menu.selected_option()
-            if option is not None:
-                if option == "Apply recommended fix" and menu is self._approval_menu:
-                    # Affirmative option in the paused approval dialog.
-                    self._start_repair_pending()
-                    return
-                self._select_option(option)
+            self._activate_option(menu)
         elif key == "escape":
             if menu is self._main_menu:
                 self.request_exit()
@@ -2080,22 +2214,22 @@ class InteractiveApp:
         candidate_id = candidate.get("id", "unknown")
         risk = candidate.get("risk", "MODERATE")
         body = [
-            f"Repair: {candidate_id} ({risk} risk)",
-            f"What it does: {candidate.get('description') or candidate.get('expected_benefit') or '(see repair documentation)'}",
-            f"Change applied: {candidate.get('apply_operation') or '(existing allowlisted operation)'}",
-            f"Restore on failure: {candidate.get('rollback_operation') or '(existing recovery path)'}",
+            f"Suggested fix: {candidate.get('description') or candidate.get('expected_benefit') or '(see repair documentation)'}",
+            f"Repair ID: {candidate_id} ({risk} risk)",
+            f"What changes: {candidate.get('apply_operation') or '(existing allowlisted operation)'}",
+            f"If it fails: {candidate.get('rollback_operation') or '(existing recovery path)'}",
             f"Access needed: {candidate.get('required_privileges') or 'root required for live changes'}",
-            "The old settings are saved first and restored if the repair fails. Nothing is saved across reboots automatically.",
-            "If this menu was not started with sudo, the repair will stop before changing anything.",
+            "Your current settings are saved first and restored automatically if the check fails. Nothing is saved across reboots automatically.",
+            "If this menu was not started with sudo, it will stop before changing anything.",
         ]
         if risk == "HIGH":
             body.append("High risk: continuing records your approval for this repair only.")
         return PauseMenu(
-            prompt="Apply recommended fix?",
+            prompt="Attempt this suggested fix?",
             body=body,
-            options=["Cancel", "Apply recommended fix"],
-            selected=0,
-            footer=["Enter: Select", "Esc: Back"],
+            options=[APPROVE_FIX_OPTION, CANCEL_FIX_OPTION],
+            selected=1,
+            footer=["Up/Down or number keys: Choose", "Enter: Select", "Esc: Back"],
             allow_back=True,
         )
 
@@ -2105,11 +2239,11 @@ class InteractiveApp:
             if isinstance(plan_report, dict) and plan_report.get("error"):
                 error = str(plan_report["error"])
             self.menu = PauseMenu(
-                prompt="Repair unavailable",
+                prompt="Suggested fix unavailable",
                 body=[error],
-                options=["Back"],
+                options=[BACK_TO_MENU_OPTION, EXIT_RESULT_OPTION],
                 selected=0,
-                footer=["Enter: Select", "Esc: Back"],
+                footer=["Up/Down or number keys: Choose", "Enter: Select", "Esc: Back"],
                 allow_back=True,
             )
             self.mode = "menu"
@@ -2125,18 +2259,21 @@ class InteractiveApp:
             None,
         )
         if selected is None:
-            body = ["No repair is currently recommended for this system."]
+            body = [
+                "No suggested fix is currently available for this system.",
+                "No changes have been made.",
+            ]
             for entry in entries[:3]:
                 candidate = entry.get("candidate") or {}
                 reasons = entry.get("reasons") or []
                 if reasons:
                     body.append(f"{candidate.get('id', 'repair')}: {reasons[0]}")
             self.menu = PauseMenu(
-                prompt="No repair recommended",
+                prompt="No suggested fix available",
                 body=body,
-                options=["Back"],
+                options=[BACK_TO_MENU_OPTION, EXIT_RESULT_OPTION],
                 selected=0,
-                footer=["Enter: Select", "Esc: Back"],
+                footer=["Up/Down or number keys: Choose", "Enter: Select", "Esc: Back"],
                 allow_back=True,
             )
             self.mode = "menu"
@@ -2174,11 +2311,11 @@ class InteractiveApp:
         self._pending_candidate = None
         self._approval_menu = None
         self.menu = PauseMenu(
-            prompt="Repair result",
+            prompt="Suggested fix result",
             body=body,
-            options=["Back to menu", "Exit"],
+            options=[BACK_TO_MENU_OPTION, EXIT_RESULT_OPTION],
             selected=0,
-            footer=["Enter: Select", "Esc: Back"],
+            footer=["Up/Down or number keys: Choose", "Enter: Select", "Esc: Back"],
             allow_back=True,
         )
         self.mode = "menu"
@@ -2194,6 +2331,70 @@ class InteractiveApp:
         if not isinstance(result, dict):
             result = {"status": "ERROR", "error": "repair runner returned no result"}
         self._show_repair_result(result)
+
+    def _show_revert_result(self, result: dict) -> None:
+        status = str(result.get("status", "UNKNOWN"))
+        changed = bool(result.get("changed_configuration"))
+        if status == "NO_CHANGES":
+            prompt = "Nothing to revert"
+            body = ["No changes from RTL8126 Doctor need to be reverted."]
+        elif status == "ROLLED_BACK":
+            prompt = "Changes reverted"
+            body = [
+                "Your previous settings have been restored."
+                if changed
+                else "Your settings were already back at their original values."
+            ]
+        else:
+            prompt = "Could not revert all changes"
+            body = [f"Status: {status}"]
+            if changed:
+                body.append("Some changes were already reverted before the problem occurred.")
+            error = result.get("error")
+            if error:
+                body.append(f"Error: {error}")
+            pending = result.get("pending_recovery")
+            if isinstance(pending, list):
+                for item in pending[:3]:
+                    if not isinstance(item, dict):
+                        continue
+                    name = item.get("candidate_id") or item.get("experiment_id") or item.get("file")
+                    detail = item.get("reason") or item.get("status") or "needs attention"
+                    body.append(f"Needs attention: {name}: {_compact_text(detail)}")
+            experiments = result.get("experiments")
+            if isinstance(experiments, list):
+                for entry in experiments:
+                    if not isinstance(entry, dict):
+                        continue
+                    experiment = entry.get("experiment")
+                    if isinstance(experiment, dict) and experiment.get("manual_recovery"):
+                        body.append(
+                            "Manual recovery steps: "
+                            + _compact_text(experiment["manual_recovery"])
+                        )
+            body.append("No further changes will be made automatically.")
+        self._pending_candidate = None
+        self._approval_menu = None
+        self.menu = PauseMenu(
+            prompt=prompt,
+            body=body,
+            options=[BACK_TO_MENU_OPTION, EXIT_RESULT_OPTION],
+            selected=0,
+            footer=["Up/Down or number keys: Choose", "Enter: Select", "Esc: Back"],
+            allow_back=True,
+        )
+        self.mode = "menu"
+
+    def execute_pending_revert(self) -> None:
+        if self.mode != "revert_pending":
+            return
+        try:
+            result = self.revert_runner()
+        except Exception as exc:
+            result = {"status": "ERROR", "error": str(exc)}
+        if not isinstance(result, dict):
+            result = {"status": "ERROR", "error": "revert runner returned no result"}
+        self._show_revert_result(result)
 
     # ------------------------------------------------------------------
     # Frame loop
@@ -2433,6 +2634,8 @@ def normalize_key_code(code) -> str | None:
         return "enter"
     if code in (27,):
         return "escape"
+    if ord("1") <= code <= ord("9"):
+        return chr(code)
     return None
 
 
@@ -2525,12 +2728,14 @@ def _run_curses_ui(root: DoctorRoot, redactor: Redactor,
                 threading.Thread(
                     target=worker, name="rtl8126-diagnose", daemon=True
                 ).start()
-            if app.mode in ("plan_pending", "repair_pending"):
+            if app.mode in ("plan_pending", "repair_pending", "revert_pending"):
                 terminal.draw(app.render())
                 if app.mode == "plan_pending":
                     app.execute_pending_plan()
-                else:
+                elif app.mode == "repair_pending":
                     app.execute_pending_repair()
+                else:
+                    app.execute_pending_revert()
                 last_tick = time.monotonic()
                 continue
             terminal.draw(app.render())
