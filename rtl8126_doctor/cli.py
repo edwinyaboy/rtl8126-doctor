@@ -13,6 +13,7 @@ from .detect import DoctorRoot
 from .privacy import Redactor
 from .repair_cli import add_repair_parser, run_repair_cli
 from .report import render_human
+from .human_style import color_enabled
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -93,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         if output_format == "json":
             sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         else:
-            rendered = render_human(report)
+            rendered = render_human(report, color=color_enabled(sys.stdout))
             if not args.include_sensitive:
                 rendered = redactor.text(rendered)
             sys.stdout.write(rendered)

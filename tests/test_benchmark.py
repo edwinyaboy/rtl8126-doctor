@@ -811,6 +811,38 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse((self.bf.fx.root / "fake_args.log").exists())
 
+    def test_human_report_is_plain_and_json_export_is_unchanged(self):
+        self.bf.install_tool(
+            "iperf3",
+            self.bf.iperf_responses([900.0, 950.0, 1000.0], retransmits=[2, 0, 1]),
+        )
+        common = (
+            "benchmark", "--lan", "--server", "iperf.example.test",
+            "--runs", "3", "--duration", "5",
+        )
+        human = self.bf.run(*common)
+        self.assertEqual(human.returncode, 0, human.stderr)
+        out = human.stdout
+        self.assertIn("LAN speed test (read-only)", out)
+        self.assertIn("Result: Test finished", out)
+        self.assertIn("Median speed: 950 Mbps", out)
+        self.assertIn("WHAT TO DO", out)
+        self.assertNotIn("schema_version", out)
+        self.assertNotIn('"throughput"', out)
+        self.assertNotIn("aggregate", out)
+        self.assertNotIn("iperf.example.test", out)
+        self.assertIn("--json", out)
+
+        (self.bf.fx.root / ".fake_iperf3_state").unlink(missing_ok=True)
+        exported = self.bf.run(*common, "--json")
+        self.assertEqual(exported.returncode, 0, exported.stderr)
+        report = json.loads(exported.stdout)
+        self.assertEqual(report["schema_version"], "1.0")
+        self.assertEqual(report["status"], "COMPLETE")
+        self.assertEqual(report["aggregate"]["throughput"]["median_mbps"], 950.0)
+        self.assertEqual(len(report["runs"]), 3)
+        self.assertIn("hypotheses", report)
+
 
 def shutil_rm(path: Path):
     import shutil

@@ -67,16 +67,17 @@ what it can repair.
 
 ## Screenshots
 
-These are fixture-backed examples of the existing command-line output. They
-show the report formats; they are not evidence of a physical hardware repair.
+These are fixture-backed examples of the default plain-language terminal
+output. They show the report formats; they are not evidence of a physical
+hardware repair.
 
-| **Diagnostic report** — the adapter and identified problems | **Driver and link findings** — what the tool examines and flags |
+| **Diagnostic report** — the result and what to do | **More diagnostic findings** — link warnings and errors in plain language |
 | --- | --- |
-| [![Example diagnostic report showing RTL8126A hardware detection and a transmit timeout warning](docs/screenshots/diagnose.png)](docs/screenshots/diagnose.png) | [![Example driver and link findings showing forced autonegotiation, a speed mismatch, and interface errors](docs/screenshots/driver-link.png)](docs/screenshots/driver-link.png) |
+| [![Example plain-language diagnostic report showing an RTL8126 adapter and a short list of things to do](docs/screenshots/diagnose.png)](docs/screenshots/diagnose.png) | [![Example plain-language diagnostic report showing link negotiation, connection warnings and interface errors](docs/screenshots/driver-link.png)](docs/screenshots/driver-link.png) |
 | **Repair plan** — which fixes are available | **Benchmark report** — optional performance testing |
-| [![Example read-only repair plan showing which fixes are eligible and why](docs/screenshots/repair-plan.png)](docs/screenshots/repair-plan.png) | [![Example LAN benchmark report showing measured throughput and supporting telemetry](docs/screenshots/benchmark.png)](docs/screenshots/benchmark.png) |
-| **Repair status** — rollback and recovery | **About these examples** |
-| [![Example repair status after a rollback, showing verified restoration and recovery state](docs/screenshots/repair-status.png)](docs/screenshots/repair-status.png) | All screenshots use deterministic fixture data and were captured from the real terminal output. They show report formats, not a repair on physical hardware. |
+| [![Example read-only repair plan showing one fix that can be tried and why others are not available](docs/screenshots/repair-plan.png)](docs/screenshots/repair-plan.png) | [![Example LAN speed test report showing measured speed and plain-language advice](docs/screenshots/benchmark.png)](docs/screenshots/benchmark.png) |
+| **Repair status** — what was tried and whether it was undone | **About these examples** |
+| [![Example repair status showing a repair that was rolled back and the original settings restored](docs/screenshots/repair-status.png)](docs/screenshots/repair-status.png) | All screenshots use deterministic fixture data and were captured from the real terminal output. They show the simplified default report, not a repair on physical hardware. The full technical details remain available with `--json`. |
 
 ## Getting started
 
@@ -99,9 +100,10 @@ fixture tests, restore the test scripts too:
 
 The first diagnostic is read-only for the system. It does not change drivers,
 settings, or network traffic, and basic diagnosis does not need root access.
-It prints the report to the terminal and does not create a report file itself.
-Start with the **Overall findings** section, then read **Recommended diagnostic
-next steps**.
+It prints a short, plain-language report to the terminal and does not create a
+report file itself. Read the **Result** line first, then the **WHAT TO DO**
+list. Technical evidence is kept out of the default report and is available in
+the JSON export.
 
 Like most Python programs, Python may create a small `__pycache__` cache folder
 inside the repository when it runs. If you want to avoid even that cache, set
@@ -132,18 +134,22 @@ the same safety and rollback rules described below. Revert All Changes restores
 all repairs that were applied by the tool, newest first, and recovers an
 interrupted repair when needed.
 
-**Machine-readable report.** Save a JSON report for scripts or later review:
+**Full technical report.** The default terminal report is kept short on
+purpose. When you need the evidence, confidence, rule IDs and raw measurements
+for support or scripts, save the complete JSON report:
 
 ```bash
 ./rtl8126-doctor diagnose --json > rtl8126-report.json
 ```
 
 The `>` part is your shell saving the output; the doctor itself prints to
-standard output and does not create the file. The report hides interface names,
-PCI addresses, IP addresses and hostnames by default. It never collects
-passwords or other credentials. Add `--include-sensitive` only if you need a
-local report with those identifiers, and think before sharing it. See
-[docs/DOCTOR.md](docs/DOCTOR.md) for the JSON format and privacy details.
+standard output and does not create the file. The same full export is
+available for benchmarks and repairs with `--json` or `--format json`. Reports
+hide interface names, PCI addresses, IP addresses and hostnames by default.
+They never collect passwords or other credentials. Add `--include-sensitive`
+only if you need a local report with those identifiers, and think before
+sharing it. See [docs/DOCTOR.md](docs/DOCTOR.md) for the JSON format and
+privacy details.
 
 **Optional CachyOS boot-time workaround.** If you need the tested boot-time
 fix for RTL8126 upload stalls and transmit timeouts, it is installed separately
@@ -153,14 +159,15 @@ before running `./install.sh`.
 
 ## What happens when it finds something?
 
-The report does not simply say "healthy" or "broken." Each finding shows:
+The default report does not simply say "healthy" or "broken." It gives you:
 
-- how serious it appears to be (`critical`, `warning`, or `info`);
-- what evidence was observed;
-- how confident the tool is, and whether the cause is confirmed or suspected;
-- what the evidence does **not** prove;
-- a suggested next step that is safe to perform.
+- a one-line result;
+- a short summary of your adapter and connection;
+- a **WHAT TO DO** list for warnings; and
+- a **NOTES** list for things that are only for information.
 
+The full JSON report has the technical detail behind each finding: severity,
+evidence, confidence, what the evidence does **not** prove, and the rule ID.
 For example, the built-in `r8169` driver being loaded is normal. That fact alone
 is not treated as a fault. A problem needs supporting evidence, such as kernel
 transmit timeouts, link errors, or measurements from a benchmark.
@@ -171,9 +178,10 @@ When you want to look at repairs, start with the read-only plan:
 ./rtl8126-doctor repair plan
 ```
 
-The plan lists supported repairs and explains which ones are eligible. Some
-repairs need a benchmark report first; the queue-pacing repair can run without
-one. Nothing changes during a plan.
+The plan gives a short answer about which repairs can be tried, explains why
+other repairs are not available yet, and keeps full details in the JSON export.
+Some repairs need a benchmark report first; the queue-pacing repair can run
+without one. Nothing changes during a plan.
 
 Before applying anything, you choose a repair and approve it explicitly.
 Changes to the running system require root access. A typical run looks like

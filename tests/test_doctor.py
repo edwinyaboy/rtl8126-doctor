@@ -723,7 +723,9 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(report["system"]["utilities"]["systemctl"]["available"], False)
         human = self.fx.run("diagnose")
         self.assertEqual(human.returncode, 0)
-        self.assertIn("UNAVAILABLE", human.stdout)
+        self.assertIn("Connection: link details not available", human.stdout)
+        self.assertIn("install 'ethtool'", human.stdout)
+        self.assertNotIn("UNAVAILABLE", human.stdout)
 
     def test_missing_bbr_and_tcp_findings(self):
         self.fx.add_adapter("0000:01:00.0", iface="enp1s0", driver="r8169")
@@ -950,17 +952,22 @@ class DoctorTests(unittest.TestCase):
         proc = self.fx.run("diagnose")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = proc.stdout
-        for heading in (
-            "Overall findings", "Hardware", "Driver and link", "Network configuration",
-            "NIC configuration", "Qdisc and TCP", "Kernel log observations",
-            "System environment", "Measurements", "Suspected bottlenecks",
-            "Recommended diagnostic next steps",
-        ):
+        # Plain-language report: short answer, adapter summary and findings,
+        # without raw technical dumps or rule identifiers.
+        for heading in ("Result:", "YOUR ADAPTER", "NOTES"):
             self.assertIn(heading, out)
-        self.assertIn("NOT_PERFORMED", out)
-        self.assertIn("read-only diagnostic", out.lower())
+        self.assertIn("Network adapter check (read-only diagnostic)", out)
+        self.assertNotIn("NOT_PERFORMED", out)
+        self.assertNotIn("driver.bound_to_r8169", out)
+        self.assertNotIn("schema_version", out)
         self.assertNotIn("0000:01:00.0", out)
         self.assertNotIn("enp1s0", out)
+        self.assertIn("--json", out)
+
+        technical = self.fx.diagnose_json()
+        self.assertEqual(technical["schema_version"], "1.0")
+        self.assertIn("driver.bound_to_r8169", finding_rules(technical))
+        self.assertIn("assessment", technical)
 
     def test_schema_document_and_doctor_schema_validity(self):
         schema_path = REPO / "docs" / "doctor-schema.json"

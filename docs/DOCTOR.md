@@ -36,6 +36,23 @@ findings are present. Invalid CLI usage exits nonzero.
 their own explicit outputs (`benchmark --history-dir` can save local history;
 repair commands can save journals and snapshots as described in their docs).
 
+### Default plain-language report
+
+Without `--json`, `diagnose` prints a short report for ordinary users:
+
+- a `Result:` line (`ALL CLEAR`, `NO WARNINGS`, `NEEDS ATTENTION` or
+  `ACTION NEEDED`);
+- a compact `YOUR ADAPTER` summary (adapter model, driver, link speed,
+  automatic negotiation and any non-zero link errors);
+- a `WHAT TO DO` list for warnings and critical findings; and
+- a `NOTES` list for information-only findings.
+
+Each item states what was seen and one safe next step, without raw rule IDs,
+key=value dumps, evidence arrays or confidence values. Names and addresses are
+omitted unless `--include-sensitive` is used. The footer always points to the
+full JSON export. `--json` and `--format json` are unchanged and remain the
+source for scripts, support requests and technical review.
+
 ## Architecture
 
 ```
@@ -47,7 +64,9 @@ rtl8126_doctor/
   privacy.py              default redaction and stable token assignment
   collect.py              read-only collectors for all diagnostic sections
   interpret.py            evidence-based finding rules and assessment
-  report.py               human-readable renderer
+  report.py               plain-language human renderer
+  human_messages.py       plain wording for findings and repair items
+  human_style.py          optional ANSI styling and line wrapping
   cli.py                  argparse CLI and orchestration
 docs/doctor-schema.json   versioned JSON schema (schema_version 1.0)
 tests/test_doctor.py      fixture-based diagnostic regression suite
@@ -132,7 +151,9 @@ default-route selection/metric conflicts, and unknown distribution identity.
 
 ## Privacy
 
-Default output is redacted:
+Default output is redacted. The plain-language human report simply omits
+sensitive identifiers unless `--include-sensitive` is used; the JSON report
+replaces them with tokens:
 
 - PCI BDFs and interface names become stable tokens (`<redacted-pci-1>`,
   `<redacted-iface-1>`), while the adapter ID/interface ID links remain stable
@@ -146,6 +167,9 @@ Default output is redacted:
   (useful when sharing a private local trace); credentials remain uncollected.
 
 ## Machine-readable output
+
+`--json` / `--format json` prints the complete technical export described in
+this section; it is what the human report is deliberately kept free of.
 
 JSON uses `schema_version: "1.0"`. Unavailable observations are explicit:
 section/command objects carry `status` (`AVAILABLE`, `PARTIAL`, `UNAVAILABLE`,

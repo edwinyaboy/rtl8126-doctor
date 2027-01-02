@@ -74,6 +74,13 @@ operation for interrupted experiments; it reports `pending_before` before
 applying recovery and returns `RECOVERED`. Execution requires root for live
 runtime changes; fixture tests use `RTL8126_DOCTOR_ROOT`.
 
+Without `--json`, repair commands print a short plain-language report: the
+result, what can be tried now, why other repairs are not available yet, and a
+compact history of what was applied or rolled back. Each repair shows at most
+one plain reason in the human report; the complete reasons, eligibility data,
+experiment IDs, rollback verification fields and environment checks remain in
+the `--json` export. Use the JSON output for scripts and detailed review.
+
 For the known-good qdisc configuration repair, `--baseline` is optional: the
 repair captures the exact runtime configuration, applies the canonical target,
 validates configuration and device/interface/link/route/NetworkManager/kernel-

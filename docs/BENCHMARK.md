@@ -52,6 +52,17 @@ versioned report (`schema_version: "1.0"`, schema in
 `--include-sensitive` is the explicit local opt-in for endpoint/server/interface
 identifiers. Credentials are never collected.
 
+### Default plain-language report
+
+Without `--json`, the benchmark prints a short report: the result, the main
+speed values, a compact test line and a `WHAT TO DO` list for warnings (with
+information-only items under `NOTES`). For comparisons it shows the verdict and
+a before/after speed line per metric, plus plain reasons when the two tests
+cannot be compared. Detailed per-run data, telemetry snapshots, limitations,
+fingerprints and rule IDs are available only in the JSON export. Names and
+addresses are omitted from the human report unless `--include-sensitive` is
+used.
+
 ## LAN (iperf3)
 
 - Executable is detected from `PATH`; version is recorded. Missing tool =>

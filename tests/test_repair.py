@@ -2121,6 +2121,62 @@ class RepairTests(unittest.TestCase):
         self.assertIn(BDF, proc.stdout)
 
 
+    def test_human_reports_are_plain_and_json_keeps_details(self):
+        plan_human = self.rf.run("repair", "plan", env_extra=self.rf.default_env)
+        self.assertEqual(plan_human.returncode, 0, plan_human.stderr)
+        out = plan_human.stdout
+        self.assertIn("Repair plan (read-only)", out)
+        self.assertIn("Result: 1 repair can be tried now.", out)
+        self.assertIn("READY TO TRY", out)
+        self.assertIn("Improve packet pacing with the fq queue rule", out)
+        self.assertIn("NOT AVAILABLE NOW", out)
+        self.assertIn("NEVER RUN AUTOMATICALLY", out)
+        self.assertNotIn("classification=", out)
+        self.assertNotIn("schema_version", out)
+        self.assertIn("--json", out)
+
+        proc, plan_json = self.rf.repair_json("plan")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(plan_json["schema_version"], "1.0")
+        self.assertNotIn("human", plan_json)
+        self.assertTrue(any(item.get("eligible") for item in plan_json["plan"]["candidates"]))
+
+        proc, experiment = self.rf.repair_json(
+            "experiment", "--candidate", "qdisc_mq_fq_pacing"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        experiment_id = experiment["experiment"]["experiment_id"]
+        self.assertEqual(experiment["status"], "VALIDATED")
+
+        active = self.rf.run("repair", "status", env_extra=self.rf.default_env)
+        self.assertEqual(active.returncode, 0, active.stderr)
+        self.assertIn("currently active", active.stdout)
+        self.assertIn("Result: Applied and checked", active.stdout)
+        self.assertNotIn("experiment_id", active.stdout)
+        self.assertNotIn(experiment_id, active.stdout)
+
+        rollback = self.rf.run(
+            "repair", "rollback", "--experiment", experiment_id,
+            env_extra=self.rf.default_env,
+        )
+        self.assertEqual(rollback.returncode, 0, rollback.stderr)
+        self.assertIn("Result: The repair was rolled back.", rollback.stdout)
+        self.assertIn("Queue rule:", rollback.stdout)
+        self.assertNotIn("schema_version", rollback.stdout)
+
+        after = self.rf.run("repair", "status", env_extra=self.rf.default_env)
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertIn("No repair changes are currently active.", after.stdout)
+        self.assertIn("Result: Rolled back", after.stdout)
+        self.assertNotIn(experiment_id, after.stdout)
+
+        proc, status_json = self.rf.repair_json("status")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(status_json["schema_version"], "1.0")
+        self.assertTrue(status_json["experiments"])
+        self.assertEqual(status_json["experiments"][0]["experiment_id"], experiment_id)
+
+
 def make_compat(driver="r8169", kernel="6.12.0-fixture",
                 qdisc_fp="qfp-a", qdisc_class="recoverable_mq1_fq_codel",
                 tcp_cc="cubic", link_autoneg="on", link_speed=5000,

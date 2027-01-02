@@ -12,6 +12,14 @@ from . import __version__
 from .benchmark_history import HistoryError, load_report_file
 from .detect import DoctorRoot
 from .privacy import Redactor
+from .human_messages import (
+    candidate_message,
+    dedupe_plain,
+    plain_error,
+    plain_reason,
+    status_message,
+)
+from .human_style import HumanStyle, color_enabled, wrap_lines
 from .repair_engine import (
     REPAIR_SCHEMA_VERSION,
     StateStore,
@@ -94,133 +102,443 @@ def _output(report: dict, fmt: str) -> None:
     if fmt == "json":
         sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     else:
-        sys.stdout.write(_render_repair_human(report))
+        sys.stdout.write(_render_repair_human(report, color=color_enabled(sys.stdout)))
 
 
-def _render_repair_human(report: dict) -> str:
-    lines = [
-        f"RTL8126 Doctor {__version__} — repair report (schema {report.get('schema_version', REPAIR_SCHEMA_VERSION)})",
-        f"Mode/action: {report.get('action') or report.get('mode')}; status: {report.get('status')}",
+def _paint(style: HumanStyle, tone: str, text: str) -> str:
+    if tone == "critical":
+        return style.critical(text)
+    if tone == "warning":
+        return style.warning(text)
+    if tone == "ok":
+        return style.ok(text)
+    if tone == "bold":
+        return style.bold(text)
+    return style.info(text)
+
+
+def _wrap_label(text: str, label: str, *, indent: str = "      ") -> list[str]:
+    initial = f"{indent}{label} "
+    return wrap_lines(text, width=84, initial=initial, subsequent=" " * len(initial))
+
+
+def _plain_change(change) -> str:
+    if not isinstance(change, dict):
+        return ""
+    variable = str(change.get("variable") or "").strip()
+    old = change.get("from")
+    new = change.get("to")
+    labels = {
+        "qdisc": "Queue rule",
+        "tcp_congestion_control": "TCP congestion control",
+        "link_autonegotiation": "Automatic link negotiation",
+        "driver": "Network driver",
+        "kernel": "Kernel",
+        "offloads": "Network offload settings",
+    }
+    value_labels = {
+        "recoverable_mq1_fq_codel": "standard fq_codel layout",
+        "desired_fq_pacing": "fq pacing layout",
+        "fq_codel": "fq_codel",
+        "fq": "fq",
+        "cubic": "cubic",
+        "bbr": "BBR",
+        "r8169": "built-in r8169 driver",
+        "r8126": "Realtek r8126 driver",
+        "on": "on",
+        "off": "off",
+    }
+    def value_text(value):
+        if value is None:
+            return "not available"
+        key = str(value)
+        return value_labels.get(key, key.replace("_", " "))
+    label = labels.get(variable, variable.replace("_", " ").capitalize() or "Setting")
+    if old is None and new is None:
+        return label
+    return f"{label}: {value_text(old)} -> {value_text(new)}"
+
+
+def _evaluation_sentence(evaluation) -> str:
+    if not isinstance(evaluation, dict):
+        return ""
+    classification = str(evaluation.get("classification") or "").upper()
+    sentences = {
+        "VALIDATED_CONFIGURATION": "The change passed its safety checks. No speed test was run.",
+        "PERFORMANCE_IMPROVEMENT": "The speed test improved, so the change was kept.",
+        "PERFORMANCE_REGRESSION": "The speed test got worse, so the change was undone.",
+        "STABILITY_REGRESSION": "The connection became less stable during testing, so the change was undone.",
+        "INCONCLUSIVE_EXCESSIVE_VARIABILITY": "The speed-test results varied too much to judge, so the change was not kept.",
+        "INCONCLUSIVE_INSUFFICIENT_REPETITIONS": "There were not enough test runs to judge the change, so it was not kept.",
+        "INCONCLUSIVE_STABILITY_UNAVAILABLE": "Stability could not be checked, so the change was not kept.",
+        "INCONCLUSIVE_WITHIN_VARIATION": "The speed test showed no clear difference, so the change was not kept.",
+        "POST_APPLY_VALIDATION_FAILED": "The safety check after the change failed, so it was undone.",
+        "INTERRUPTED": "The test was interrupted before it could finish.",
+        "APPLY_FAILED": "The change could not be applied.",
+        "ALREADY_AT_TARGET": "The setting was already at the recommended value.",
+        "ALREADY_AT_BEST_KNOWN": "The setting already matches the saved best-known configuration.",
+        "RESTORED_BEST_KNOWN": "The saved best-known configuration was restored.",
+        "INCOMPATIBLE": "The before and after tests were not comparable under the same conditions.",
+    }
+    return sentences.get(classification, "")
+
+
+def _rollback_sentence(rollback) -> str:
+    if not isinstance(rollback, dict):
+        return ""
+    reason = str(rollback.get("reason") or "").lower()
+    if rollback.get("idempotent"):
+        return "The original settings were already in place; no extra change was needed."
+    if reason == "explicit rollback request":
+        return "It was undone because a rollback was requested."
+    if reason == "interrupted experiment recovery":
+        return "It was undone because the earlier repair was interrupted."
+    if reason == "post-apply validation failed":
+        return "It was undone because the safety check after the change failed."
+    if "regression" in reason:
+        return "It was undone because the change did not test well."
+    if reason:
+        return "It was undone automatically."
+    return ""
+
+
+def _primary_reason(reasons) -> str:
+    plain = dedupe_plain(plain_reason(reason) for reason in reasons or [])
+    for reason in plain:
+        if "baseline" not in reason.lower():
+            return reason
+    return plain[0] if plain else ""
+
+
+def _render_plan_human(report: dict, style: HumanStyle) -> list[str]:
+    lines: list[str] = []
+    plan = report.get("plan") or {}
+    candidates = list(plan.get("candidates") or [])
+    eligible = [entry for entry in candidates if entry.get("eligible")]
+    not_ready = [entry for entry in candidates if not entry.get("eligible")]
+    excluded = list(plan.get("excluded_critical") or [])
+
+    count = len(eligible)
+    if count:
+        lines.append(style.ok(f"Result: {count} repair{'s' if count != 1 else ''} can be tried now."))
+    else:
+        lines.append(style.warning("Result: No repair can be tried right now."))
+    baseline = plan.get("baseline_validation") or {}
+    if baseline.get("valid"):
+        lines.append(style.dim("  Speed-test baseline: supplied."))
+    else:
+        errors = baseline.get("errors") or []
+        if not errors or any("no baseline" in str(item).lower() for item in errors):
+            lines.append(style.dim("  Speed-test baseline: not supplied."))
+        else:
+            lines.append(style.dim("  Speed-test baseline: supplied, but not usable for this plan."))
+    lines.append("")
+
+    if eligible:
+        lines.append(style.heading("READY TO TRY"))
+        for entry in eligible:
+            cand = entry.get("candidate") or {}
+            cid = str(cand.get("id") or "")
+            name, description, _benefit = candidate_message(cid, cand)
+            risk = str(cand.get("risk") or "").upper()
+            risk_text = {
+                "LOW": "low risk",
+                "MODERATE": "moderate risk",
+                "HIGH": "higher risk - needs explicit approval",
+                "CRITICAL": "not allowed",
+            }.get(risk, (risk.lower() + " risk") if risk else "risk unknown")
+            requirement = str(entry.get("benchmark_requirement") or "").upper()
+            baseline_text = {
+                "REQUIRED": "needs a speed-test baseline first",
+                "OPTIONAL": "speed-test baseline optional",
+                "NOT_REQUIRED": "no speed-test baseline needed",
+            }.get(requirement, "")
+            lines.append(style.ok(f"  - {name}"))
+            detail = risk_text + (f"; {baseline_text}" if baseline_text else "") + "."
+            lines.append("    " + detail[0].upper() + detail[1:])
+            if description:
+                lines.extend(wrap_lines(description, width=84, initial="    ", subsequent="    "))
+            lines.append(style.dim(f"    Command ID: {cid}"))
+        lines.append("")
+
+    if not_ready:
+        lines.append(style.heading("NOT AVAILABLE NOW"))
+        for entry in not_ready:
+            cand = entry.get("candidate") or {}
+            cid = str(cand.get("id") or "")
+            name, _description, _benefit = candidate_message(cid, cand)
+            reason = _primary_reason(entry.get("reasons"))
+            if not reason:
+                reason = "This repair is not recommended right now."
+            lines.extend(wrap_lines(
+                reason,
+                width=84,
+                initial=f"  - {name}: ",
+                subsequent="    ",
+            ))
+        lines.append("")
+
+    if excluded:
+        lines.append(style.heading("NEVER RUN AUTOMATICALLY"))
+        for item in excluded:
+            cid = str(item.get("candidate_id") or item.get("id") or "")
+            name, _description, benefit = candidate_message(cid, item)
+            detail = benefit or "This could stop the computer from starting or recovering."
+            lines.extend(wrap_lines(
+                detail,
+                width=84,
+                initial=f"  - {name}: ",
+                subsequent="    ",
+            ))
+        lines.append("")
+
+    lines.append(style.dim("This was only a plan. Nothing on this computer was changed."))
+    lines.append(style.dim("Full technical report: rerun the same command with --json."))
+    return lines
+
+
+def _render_experiment_human(exp: dict, style: HumanStyle) -> list[str]:
+    lines: list[str] = []
+    cid = str(exp.get("candidate_id") or "")
+    name, _description, _benefit = candidate_message(cid)
+    status = str(exp.get("status") or "UNKNOWN").upper()
+    label, meaning, tone = status_message(status)
+    if name and cid:
+        lines.append(style.bold(f"  {name}"))
+    elif cid:
+        lines.append(style.bold(f"  {cid}"))
+    lines.append(_paint(style, tone, f"  Result: {label}"))
+    if meaning:
+        lines.extend(wrap_lines(meaning, width=84, initial="    ", subsequent="    "))
+    evaluation_sentence = _evaluation_sentence(exp.get("evaluation"))
+    classification = str((exp.get("evaluation") or {}).get("classification") or "").upper()
+    if evaluation_sentence and classification != "VALIDATED_CONFIGURATION":
+        lines.extend(wrap_lines(
+            evaluation_sentence,
+            width=84,
+            initial="    Test outcome: ",
+            subsequent="                  ",
+        ))
+    if exp.get("error"):
+        lines.extend(wrap_lines(plain_error(exp.get("error")), width=84, initial="    Problem: ", subsequent="             "))
+    change = _plain_change(exp.get("declared_change"))
+    if change:
+        lines.extend(wrap_lines(change, width=84, initial="    Change: ", subsequent="            "))
+    if exp.get("manual_recovery") or exp.get("qdisc_restored") is False:
+        lines.append(style.warning("    Manual recovery may be needed. Do not delete the saved backup."))
+        lines.append(style.dim("    The full technical report (--json) has the recovery details."))
+    attention = []
+    for item in exp.get("environment_attention") or []:
+        if isinstance(item, dict):
+            attention.append(str(item.get("reason") or item.get("message") or item))
+        else:
+            attention.append(str(item))
+    interface_attention = exp.get("interface_attention")
+    if isinstance(interface_attention, dict) and str(interface_attention.get("status") or "").upper() not in ("", "OK"):
+        attention.append("The network interface needs attention.")
+    if attention:
+        lines.append("    Needs attention:")
+        for item in attention[:3]:
+            lines.extend(wrap_lines(item, width=84, initial="      - ", subsequent="        "))
+    return lines
+
+
+def _render_status_human(report: dict, style: HumanStyle) -> list[str]:
+    lines: list[str] = []
+    experiments = list(report.get("experiments") or [])
+    pending = list(report.get("pending_recovery") or [])
+    applied = [
+        exp for exp in experiments
+        if str(exp.get("status") or "").upper() in ("KEPT", "VALIDATED")
     ]
-    if report.get("error"):
-        lines.append(f"Error: {report.get('error')}")
-    if report.get("reasons"):
-        lines.append("Reasons:")
-        for reason in report.get("reasons", []):
-            lines.append(f"  - {reason}")
-    if report.get("awaiting_approval"):
-        lines.append(f"Awaiting approval: {report.get('awaiting_approval')}")
-    if report.get("plan"):
-        plan = report["plan"]
-        lines.append("== Repair plan (read-only) ==")
-        lines.append(f"Remote session: {plan.get('remote_session')}; independent recovery path: {plan.get('independent_recovery_path')}")
-        lines.append(f"Baseline validation: valid={plan.get('baseline_validation', {}).get('valid')} errors={plan.get('baseline_validation', {}).get('errors')}")
-        if plan.get("baseline_requirement"):
-            lines.append(f"Baseline requirement: {plan.get('baseline_requirement')}")
-        lines.append("Candidates:")
-        for entry in plan.get("candidates", []):
-            cand = entry.get("candidate", {})
-            lines.append(
-                f"  - {cand.get('id')} risk={cand.get('risk')} eligible={entry.get('eligible')} "
-                f"classification={entry.get('classification', 'INELIGIBLE')} "
-                f"high_approval_required={entry.get('requires_individual_high_risk_approval')}"
-            )
-            lines.append(f"    description: {cand.get('description')}")
-            lines.append(f"    expected benefit: {cand.get('expected_benefit')}")
-            if entry.get("benchmark_requirement"):
-                lines.append(f"    benchmark requirement: {entry.get('benchmark_requirement')}")
-            if entry.get("reasons"):
-                lines.append(f"    reasons: {entry.get('reasons')}")
-        if plan.get("excluded_critical"):
-            lines.append(f"Excluded CRITICAL candidates: {plan.get('excluded_critical')}")
-        lines.append(f"Rule: {plan.get('rule')}")
-    if report.get("session"):
-        session = report["session"]
-        lines.append("== Guided session ==")
-        lines.append(f"Status: {session.get('status')}; stopped_reason: {session.get('stopped_reason')}")
-        lines.append(f"Awaiting approval: {session.get('awaiting_approval')}")
-        for exp in session.get("experiments", []):
-            lines.append(
-                f"  - {exp.get('candidate_id')} status={exp.get('status')} "
-                f"evaluation={exp.get('evaluation', {}).get('classification') if exp.get('evaluation') else None} "
-                f"error={exp.get('error')}"
-            )
-    if report.get("experiments"):
-        lines.append("== Experiments ==")
-        for exp in report.get("experiments", []):
-            lines.append(
-                f"  - {exp.get('experiment_id')} candidate={exp.get('candidate_id')} risk={exp.get('risk')} "
-                f"status={exp.get('status')} change={exp.get('declared_change')}"
-            )
-            if exp.get("evaluation"):
-                lines.append(f"    evaluation: {exp.get('evaluation')}")
-            if exp.get("error"):
-                lines.append(f"    error: {exp.get('error')}")
-            if exp.get("rollback"):
-                lines.append(f"    rollback: {exp.get('rollback')}")
-            if exp.get("qdisc_restored") is not None:
-                lines.append(f"    qdisc restored: {exp.get('qdisc_restored')}")
-            if exp.get("environment_attention"):
-                lines.append(f"    environment attention: {exp.get('environment_attention')}")
-            if exp.get("manual_recovery"):
-                lines.append(f"    manual recovery: {exp.get('manual_recovery')}")
-            if exp.get("interface_attention"):
-                lines.append(f"    interface attention: {exp.get('interface_attention')}")
-    if report.get("live_configuration"):
-        lines.append(f"Current live configuration: {report.get('live_configuration')}")
-    if report.get("last_applied_repair"):
-        lines.append(f"Last applied repair: {report.get('last_applied_repair')}")
-    if report.get("newest_transaction"):
-        lines.append(f"Newest transaction: {report.get('newest_transaction')}")
+    if applied:
+        lines.append(style.warning(
+            f"Result: {len(applied)} repair change{'s' if len(applied) != 1 else ''} "
+            f"from RTL8126 Doctor {'are' if len(applied) != 1 else 'is'} currently active."
+        ))
+        lines.append(style.dim("  Active until the next reboot or until you roll it back."))
+    elif experiments:
+        lines.append(style.ok("Result: No repair changes are currently active."))
+        if report.get("rollback_verified") is True:
+            lines.append(style.dim("  The most recent repair was rolled back and the original settings were restored."))
+    else:
+        lines.append(style.ok("Result: No repairs have been run yet."))
+        lines.append(style.dim("  Nothing has been changed by RTL8126 Doctor."))
+    if report.get("recovery_required"):
+        lines.append(style.warning("  Attention needed: an earlier repair needs recovery."))
+        lines.append(style.dim("  Run: sudo ./rtl8126-doctor repair recover"))
     if report.get("journal_errors"):
-        lines.append(f"Journal errors: {report.get('journal_errors')}")
-    if "available_rollback_snapshot" in report:
-        lines.append(
-            f"Available rollback snapshot: {report.get('available_rollback_snapshot')}; "
-            f"rollback verified: {report.get('rollback_verified')}; "
-            f"recovery required: {report.get('recovery_required')}"
-        )
-    if report.get("best_known"):
-        lines.append(f"== Best-known configuration == {report.get('best_known')}")
-    if report.get("pending_before"):
-        lines.append("== Experiments requiring recovery before action ==")
-        for item in report.get("pending_before", []):
-            lines.append(
-                f"  - {item.get('experiment_id')} candidate={item.get('candidate_id')} "
-                f"status={item.get('status')} action={item.get('action')}"
-            )
-    if report.get("recovered"):
-        lines.append(f"Recovered interrupted experiments: {report.get('recovered')}")
-    if report.get("experiment"):
+        lines.append(style.warning("  Some saved repair records could not be read. The full report has details."))
+    lines.append("")
+
+    if pending:
+        lines.append(style.heading("NEEDS ATTENTION"))
+        for item in pending:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("candidate_id") or "")
+            name, _, _ = candidate_message(cid)
+            title = name if cid else "Saved repair record"
+            status_text = str(item.get("status") or "needs attention").replace("_", " ").lower()
+            lines.append(style.warning(f"  - {title}: {status_text}"))
+        lines.append("")
+
+    if experiments:
+        lines.append(style.heading("REPAIR HISTORY"))
+        for exp in experiments:
+            lines.extend(_render_experiment_human(exp, style))
+            lines.append("")
+
+    lines.append(style.dim("The status command changes nothing."))
+    lines.append(style.dim("Full technical report: rerun the same command with --json."))
+    return lines
+
+
+def _render_recovery_human(report: dict, style: HumanStyle) -> list[str]:
+    lines: list[str] = []
+    recovered = list(report.get("recovered") or [])
+    manual = [item for item in recovered if isinstance(item, dict) and item.get("action") == "manual_required"]
+    if manual:
+        lines.append(style.warning("Result: Some interrupted repairs still need attention."))
+    elif recovered:
+        lines.append(style.ok("Result: Interrupted repair records were cleaned up."))
+    else:
+        lines.append(style.ok("Result: Nothing needed recovery."))
+    if report.get("changed_configuration"):
+        lines.append(style.dim("  Any unfinished changes were rolled back to the original settings."))
+    lines.append("")
+    if recovered:
+        lines.append(style.heading("WHAT WAS FOUND"))
+        for item in recovered:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("candidate_id") or "")
+            name, _, _ = candidate_message(cid)
+            status = str(item.get("status") or "UNKNOWN").upper()
+            label, _meaning, tone = status_message(status)
+            title = name if cid else "Saved repair record"
+            lines.append(_paint(style, tone, f"  - {title}: {label}"))
+            if item.get("manual_recovery"):
+                lines.append(style.warning("      Manual recovery is needed. Do not delete the saved backup."))
+                lines.append(style.dim("      The full technical report (--json) has the recovery details."))
+        lines.append("")
+    lines.append(style.dim("Full technical report: rerun the same command with --json."))
+    return lines
+
+
+def _render_guided_human(report: dict, style: HumanStyle) -> list[str]:
+    lines: list[str] = []
+    session = report.get("session") or {}
+    experiments = list(session.get("experiments") or [])
+    status = str(session.get("status") or report.get("status") or "UNKNOWN").upper()
+    if status == "COMPLETED":
+        lines.append(style.ok("Result: The guided repair session finished."))
+    elif status == "AWAITING_APPROVAL" or report.get("awaiting_approval"):
+        lines.append(style.warning("Result: A repair is waiting for your approval."))
+        if report.get("awaiting_approval"):
+            approval_name, _, _ = candidate_message(str(report.get("awaiting_approval")))
+            lines.append(style.dim(f"  Approval needed for: {approval_name}"))
+    else:
+        lines.append(style.warning(f"Result: {status.replace('_', ' ').title()}"))
+    reason = session.get("stopped_reason")
+    if reason:
+        lines.append(style.dim(f"  Session note: {str(reason).replace('_', ' ')}"))
+    lines.append("")
+    if experiments:
+        lines.append(style.heading("REPAIRS TRIED"))
+        for exp in experiments:
+            lines.extend(_render_experiment_human(exp, style))
+            lines.append("")
+    lines.append(style.dim("Full technical report: rerun the same command with --json."))
+    return lines
+
+
+def _render_repair_human(report: dict, color: bool = False) -> str:
+    style = HumanStyle(color)
+    action = str(report.get("action") or report.get("mode") or "").strip()
+    titles = {
+        "plan": "Repair plan (read-only)",
+        "status": "Repair status (read-only)",
+        "rollback": "Repair rollback",
+        "recover": "Repair recovery",
+        "experiment": "Repair result",
+        "guided": "Guided repair",
+        "persist": "Save repair for reboot",
+        "restore-best": "Restore saved repair",
+    }
+    lines = [style.title(f"RTL8126 Doctor {__version__}")]
+    lines.append(style.dim(titles.get(action, "Repair report")))
+    lines.append("")
+
+    status = str(report.get("status") or "").upper()
+    error = report.get("error")
+    if error or status in ("REFUSED", "AWAITING_APPROVAL", "AWAITING_HIGH_RISK_APPROVAL", "CRITICAL_REFUSED", "INCOMPATIBLE_HARDWARE", "INCOMPATIBLE_ENVIRONMENT", "DRIFT_REFUSED"):
+        lines.append(style.warning("Result: Repair was not run."))
+        if error:
+            lines.extend(wrap_lines(plain_error(error), width=84, initial="  Reason: ", subsequent="          "))
+        for reason in dedupe_plain(plain_reason(item) for item in report.get("reasons") or []):
+            if reason and str(reason) not in str(error or ""):
+                lines.extend(wrap_lines(reason, width=84, initial="  - ", subsequent="    "))
+        if report.get("awaiting_approval"):
+            approval_name, _, _ = candidate_message(str(report.get("awaiting_approval")))
+            lines.append(style.dim(f"  Approval is needed for: {approval_name}"))
+        lines.append("")
+        lines.append(style.dim("Nothing on this computer was changed."))
+        lines.append(style.dim("Full technical report: rerun the same command with --json."))
+        return "\n".join(lines).rstrip() + "\n"
+
+    if action == "plan" and report.get("plan"):
+        lines.extend(_render_plan_human(report, style))
+    elif action == "status":
+        lines.extend(_render_status_human(report, style))
+    elif action == "recover":
+        lines.extend(_render_recovery_human(report, style))
+    elif action == "guided" or report.get("session"):
+        lines.extend(_render_guided_human(report, style))
+    elif report.get("experiment") and isinstance(report["experiment"], dict):
         exp = report["experiment"]
-        lines.append("== Experiment result ==")
-        lines.append(f"Experiment: {exp.get('experiment_id')} candidate={exp.get('candidate_id')} status={exp.get('status')}")
-        lines.append(f"Declared change: {exp.get('declared_change')}")
-        lines.append(f"Target: {exp.get('target')}")
-        if exp.get("evaluation"):
-            lines.append(f"Evaluation: {exp.get('evaluation')}")
-        if exp.get("comparison"):
-            comp = exp["comparison"]
-            lines.append(f"Comparison compatible={comp.get('compatible')} verdict={comp.get('overall_verdict')} beneficial={comp.get('beneficial')}")
-            lines.append(f"Metrics: {comp.get('metrics')}")
-            lines.append(f"Incompatibilities: {comp.get('incompatibilities')}")
-        if exp.get("rollback"):
-            lines.append(f"Rollback: {exp.get('rollback')}")
-        if exp.get("qdisc_restored") is not None:
-            lines.append(f"Qdisc restored: {exp.get('qdisc_restored')}")
-        if exp.get("environment_attention"):
-            lines.append(f"Environment attention: {exp.get('environment_attention')}")
-        if exp.get("manual_recovery"):
-            lines.append(f"Manual recovery: {exp.get('manual_recovery')}")
-        if exp.get("interface_attention"):
-            lines.append(f"Interface attention: {exp.get('interface_attention')}")
-        if exp.get("verification"):
-            lines.append(f"Verification: {exp.get('verification')}")
-        if exp.get("persistence"):
-            lines.append(f"Persistence: {exp.get('persistence')}")
-        lines.append(f"Backup snapshot: {exp.get('backup_dir')}")
-    lines.append("No change is saved across reboots automatically. Repair commands do not install drivers or modules or run experiments in the background.")
-    return "\n".join(lines) + "\n"
+        if action == "rollback":
+            rollback_status = str(report.get("status") or "").upper()
+            if rollback_status == "ROLLED_BACK":
+                if report.get("changed_configuration"):
+                    lines.append(style.ok("Result: The repair was rolled back. The original settings are back."))
+                else:
+                    lines.append(style.ok("Result: The original settings were already in place."))
+            elif rollback_status in ("ROLLBACK_FAILED", "ROLLBACK_BLOCKED_DRIFT"):
+                lines.append(style.critical("Result: Rollback did not finish. Some changes may still be active."))
+            else:
+                label, _, tone = status_message(rollback_status)
+                lines.append(_paint(style, tone, f"Result: {label}"))
+            change = _plain_change(exp.get("declared_change"))
+            if change:
+                lines.extend(wrap_lines(change, width=84, initial="  Change: ", subsequent="          "))
+            if exp.get("manual_recovery"):
+                lines.append(style.warning("  Manual recovery is needed. Do not delete the saved backup."))
+                lines.append(style.dim("  The full technical report (--json) has the recovery details."))
+            lines.append("")
+        else:
+            label, meaning, tone = status_message(str(exp.get("status") or status).upper())
+            lines.append(_paint(style, tone, f"Result: {label}"))
+            if meaning:
+                lines.extend(wrap_lines(meaning, width=84, initial="  ", subsequent="  "))
+            lines.append("")
+            lines.extend(_render_experiment_human(exp, style))
+            lines.append("")
+        lines.append(style.dim("Nothing is made permanent across reboots unless you explicitly save it."))
+        lines.append(style.dim("Full technical report: rerun the same command with --json."))
+    elif report.get("experiments"):
+        lines.extend(_render_status_human(report, style))
+    else:
+        label, meaning, tone = status_message(status)
+        lines.append(_paint(style, tone, f"Result: {label}"))
+        if meaning:
+            lines.extend(wrap_lines(meaning, width=84, initial="  ", subsequent="  "))
+        for reason in dedupe_plain(plain_reason(item) for item in report.get("reasons") or []):
+            lines.extend(wrap_lines(reason, width=84, initial="  - ", subsequent="    "))
+        lines.append("")
+        lines.append(style.dim("Nothing is made permanent across reboots unless you explicitly save it."))
+        lines.append(style.dim("Full technical report: rerun the same command with --json."))
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def _redact_report(report: dict, redactor: Redactor) -> dict:

@@ -32,6 +32,7 @@ from .benchmark_history import (
 )
 from .benchmark_report import render_benchmark_human
 from .detect import DoctorRoot
+from .human_style import color_enabled
 from .privacy import Redactor
 
 
@@ -175,7 +176,7 @@ def _output(report: dict, output_format: str) -> None:
     if output_format == "json":
         sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     else:
-        sys.stdout.write(render_benchmark_human(report))
+        sys.stdout.write(render_benchmark_human(report, color=color_enabled(sys.stdout)))
 
 
 def run_benchmark_cli(args) -> int:

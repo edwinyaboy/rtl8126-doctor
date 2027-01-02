@@ -1852,7 +1852,8 @@ class TerminalCLITests(unittest.TestCase):
         proc = self.fx.run("interactive")
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("RTL8126 Doctor", proc.stdout)
-        self.assertIn("Overall findings", proc.stdout)
+        self.assertIn("Result:", proc.stdout)
+        self.assertIn("NOTES", proc.stdout)
         self.assertNotIn("\x1b[", proc.stdout)
         self.assertNotIn("SCORE 00000", proc.stdout)
 
